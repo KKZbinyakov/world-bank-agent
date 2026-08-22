@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from wb_insight.analytics import (
     AmbiguousMetricError,
+    AnalyticalRepository,
     CorrelationResult,
     CountryComparisonResult,
     CountrySnapshotResult,
@@ -257,6 +259,52 @@ def test_readiness_returns_503_when_marts_are_missing() -> None:
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "analytics_unavailable"
     assert response.json()["error"]["details"]["missing_objects"] == ["mart_data_quality"]
+
+
+def test_backend_initialization_failure_is_logged_and_sanitized(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    internal_message = "private analytical backend initialization marker"
+
+    def fail_from_settings(
+        cls: type[AnalyticalRepository],
+        settings: AppSettings,
+    ) -> AnalyticalRepository:
+        del cls, settings
+        raise RuntimeError(internal_message)
+
+    monkeypatch.setattr(
+        AnalyticalRepository,
+        "from_settings",
+        classmethod(fail_from_settings),
+    )
+    settings = AppSettings(
+        _env_file=None,
+        marts_config_path="configs/marts.yaml",
+    )
+    client = TestClient(create_app(settings), raise_server_exceptions=False)
+
+    with caplog.at_level(logging.ERROR, logger="wb_insight.api.dependencies"):
+        response = client.get("/health/ready")
+
+    matching_records = [
+        record
+        for record in caplog.records
+        if record.name == "wb_insight.api.dependencies"
+        and record.getMessage() == "Failed to initialize the analytical backend"
+    ]
+    assert len(matching_records) == 1
+    assert matching_records[0].exc_info is not None
+    assert isinstance(matching_records[0].exc_info[1], RuntimeError)
+    assert internal_message in caplog.text
+
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert error["code"] == "analytics_unavailable"
+    assert error["message"] == "The analytical backend could not be initialized."
+    assert internal_message not in response.text
+    assert "RuntimeError" not in response.text
 
 
 def test_valid_incoming_request_id_is_preserved() -> None:
