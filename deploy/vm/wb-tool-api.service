@@ -1,0 +1,30 @@
+[Unit]
+Description=WB Insight Tool API Docker container
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=root
+Group=root
+UMask=0077
+EnvironmentFile=/etc/wb-tool-api/runtime.conf
+ExecStart=/usr/local/sbin/wb-tool-api-bootstrap run
+ExecReload=/usr/local/sbin/wb-tool-api-bootstrap run
+ExecStop=-/usr/bin/docker stop --time 20 wb-tool-api
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=0
+TimeoutStopSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run
+
+[Install]
+WantedBy=multi-user.target
