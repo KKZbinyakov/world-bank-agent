@@ -14,6 +14,9 @@ Group=root
 UMask=0077
 EnvironmentFile=/etc/wb-tool-api/runtime.conf
 ExecStart=/usr/local/sbin/wb-tool-api-bootstrap run
+ExecStartPost=/usr/local/sbin/wb-tool-api-bootstrap validate-data
+ExecStartPost=/usr/local/sbin/wb-tool-api-bootstrap validate-ddl
+ExecStartPost=/usr/local/sbin/wb-tool-api-bootstrap complete
 ExecReload=/usr/local/sbin/wb-tool-api-bootstrap run
 ExecStop=-/usr/bin/docker stop --time 20 wb-tool-api
 Restart=on-failure
@@ -24,7 +27,9 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
-ReadWritePaths=/run
+ReadWritePaths=/run /var/lib/wb-tool-api
+StandardOutput=journal+console
+StandardError=journal+console
 
 [Install]
 WantedBy=multi-user.target
