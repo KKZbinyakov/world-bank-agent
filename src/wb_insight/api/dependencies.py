@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator, Mapping
 from typing import Annotated, cast
 
@@ -10,6 +11,8 @@ from fastapi import Depends, Request
 from wb_insight.analytics import AnalyticalRepository
 from wb_insight.config import AppSettings
 from wb_insight.tools import AnalyticsUnavailableError, ToolService
+
+logger = logging.getLogger(__name__)
 
 
 def get_app_settings(request: Request) -> AppSettings:
@@ -33,6 +36,7 @@ def get_tool_service(
     try:
         repository = AnalyticalRepository.from_settings(settings)
     except Exception as exc:
+        logger.exception("Failed to initialize the analytical backend")
         raise AnalyticsUnavailableError("The analytical backend could not be initialized.") from exc
 
     try:
