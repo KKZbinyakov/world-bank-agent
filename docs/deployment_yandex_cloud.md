@@ -366,6 +366,10 @@ ClickHouse, networking, Lockbox, or the service account to roll back an image.
 
 ## Next milestone: Yandex AI Studio
 
-Yandex AI Studio integration is a separate future milestone. It must use the
-authenticated Gateway domain and must not receive direct VM, ClickHouse, or
-Lockbox access. No AI Studio resource is part of this deployment.
+The repository design for the separate Agent Function milestone is documented
+in `docs/ai_agent.md`. It uses the Responses API, an explicit local
+function-calling loop, the existing authenticated Gateway, and a deterministic
+evidence verifier. The future function must not receive direct VM or
+ClickHouse access. Its only reused secret is the existing Tool API Bearer
+credential, injected from Lockbox at runtime. No AI Studio or Agent Function
+resource is created by this deployment.
