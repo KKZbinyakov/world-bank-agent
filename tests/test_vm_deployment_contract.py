@@ -12,6 +12,7 @@ SYSTEMD_SERVICE = ROOT / "deploy" / "vm" / "wb-tool-api.service"
 DEPLOY_SCRIPT = ROOT / "scripts" / "cloud" / "deploy_vm.ps1"
 INVENTORY_SCRIPT = ROOT / "scripts" / "cloud" / "inventory.ps1"
 SMOKE_TEST = ROOT / "scripts" / "cloud" / "smoke_test_vm.py"
+CERTIFICATION_OUTPUT = ROOT / "scripts" / "cloud" / "certification_output.py"
 DEPLOYMENT_DOC = ROOT / "docs" / "deployment_yandex_cloud.md"
 
 DEPLOYMENT_ASSETS = (
@@ -21,6 +22,7 @@ DEPLOYMENT_ASSETS = (
     DEPLOY_SCRIPT,
     INVENTORY_SCRIPT,
     SMOKE_TEST,
+    CERTIFICATION_OUTPUT,
     DEPLOYMENT_DOC,
 )
 
@@ -45,12 +47,14 @@ def test_deployment_assets_do_not_contain_secret_or_environment_literals() -> No
 
 def test_cloud_init_installs_runtime_and_starts_systemd_service() -> None:
     cloud_init = _read(CLOUD_INIT)
+    assert cloud_init.startswith("#cloud-boothook")
     for package in ("ca-certificates", "curl", "docker.io", "jq"):
-        assert f"  - {package}" in cloud_init
+        assert package in cloud_init
     assert "__BOOTSTRAP_BASE64__" in cloud_init
     assert "__SERVICE_BASE64__" in cloud_init
     assert "__RUNTIME_CONFIG_BASE64__" in cloud_init
-    assert "systemctl, enable, --now, wb-tool-api.service" in cloud_init
+    assert "systemctl daemon-reload" in cloud_init
+    assert "systemctl restart wb-tool-api.service" in cloud_init
 
 
 def test_ingress_rules_never_use_world_open_cidr() -> None:
@@ -74,10 +78,11 @@ def test_application_and_clickhouse_ports_are_fixed_by_contract() -> None:
     deploy_script = _read(DEPLOY_SCRIPT)
     assert "--publish 8000:8000" in bootstrap
     assert "--env PORT=8000" in bootstrap
-    assert "--env CLICKHOUSE_PORT=8123" in bootstrap
+    assert '--env CLICKHOUSE_PORT="$CLICKHOUSE_PORT"' in bootstrap
+    assert '[[ "$CLICKHOUSE_PORT" == "8443" ]]' in bootstrap
     assert "-FromPort 8000" in deploy_script
-    assert "-FromPort 8123" in deploy_script
-    assert "-Cidr $subnetCidrs[0]" in deploy_script
+    assert "-FromPort 8443" in deploy_script
+    assert "-Cidr $vmPublicCidr" in deploy_script
 
 
 def test_runtime_uses_hardened_clickhouse_identity_only() -> None:
@@ -100,7 +105,11 @@ def test_deployer_requires_an_immutable_registry_image() -> None:
     assert "@sha256:[0-9a-f]{64}" in deploy_script
     assert ":[0-9a-f]{40}" in deploy_script
     assert "WB_IMAGE_URI=$ImageUri" in deploy_script
+    assert "[string]$ImageDigest" in deploy_script
+    assert "WB_IMAGE_DIGEST=$ImageDigest" in deploy_script
+    assert "^sha256:[0-9a-f]{64}$" in deploy_script
     assert 'docker pull "$WB_IMAGE_URI"' in _read(BOOTSTRAP)
+    assert 'grep -Fqx "${image_repository}@${WB_IMAGE_DIGEST}"' in _read(BOOTSTRAP)
 
 
 def test_bootstrap_retrieves_credentials_at_runtime() -> None:
@@ -122,6 +131,9 @@ def test_systemd_uses_non_secret_config_and_safe_restart() -> None:
     assert "EnvironmentFile=/etc/wb-tool-api/runtime.conf" in service
     assert "Restart=on-failure" in service
     assert "After=network-online.target docker.service" in service
+    assert "ExecStartPost=/usr/local/sbin/wb-tool-api-bootstrap validate-data" in service
+    assert "ExecStartPost=/usr/local/sbin/wb-tool-api-bootstrap validate-ddl" in service
+    assert "ExecStartPost=/usr/local/sbin/wb-tool-api-bootstrap complete" in service
     assert "CLICKHOUSE_PASSWORD" not in service
 
 
@@ -129,3 +141,31 @@ def test_inventory_never_requests_lockbox_payloads() -> None:
     inventory = _read(INVENTORY_SCRIPT).lower()
     assert "lockbox" not in inventory
     assert "payload" not in inventory
+
+
+def test_split_dns_transport_is_parameterized_and_tls_verified() -> None:
+    bootstrap = _read(BOOTSTRAP)
+    deploy_script = _read(DEPLOY_SCRIPT)
+    assert "[string]$ClickHousePublicIp" in deploy_script
+    assert "CLICKHOUSE_PUBLIC_IP=$ClickHousePublicIp" in deploy_script
+    assert '--add-host "${CLICKHOUSE_HOST}:${CLICKHOUSE_PUBLIC_IP}"' in bootstrap
+    assert '--resolve "${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT}:${CLICKHOUSE_PUBLIC_IP}"' in bootstrap
+    assert '--cacert "$CA_BUNDLE_HOST"' in bootstrap
+    assert "CLICKHOUSE_SECURE=true" in deploy_script
+    assert "verify=false" not in bootstrap.lower()
+
+
+def test_deployment_assets_do_not_hardcode_environment_public_ips() -> None:
+    combined = "\n".join(_read(path) for path in DEPLOYMENT_ASSETS)
+    allowed_contract_addresses = {"0.0.0.0", "127.0.0.1", "169.254.169.254", "198.19.0.0"}
+    literal_addresses = set(re.findall(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])", combined))
+    assert literal_addresses <= allowed_contract_addresses
+
+
+def test_existing_vm_user_data_update_is_rollback_safe() -> None:
+    deploy_script = _read(DEPLOY_SCRIPT)
+    assert "[switch]$UpdateExistingVmUserData" in deploy_script
+    assert '"user-data=$userDataBackupPath"' in deploy_script
+    assert '"user-data=$cloudInitPath"' in deploy_script
+    assert "Get-NonUserDataMetadataFingerprint" in deploy_script
+    assert "automatic rollback could not be verified" in deploy_script
