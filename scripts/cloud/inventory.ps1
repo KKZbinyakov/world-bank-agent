@@ -42,6 +42,19 @@ function Select-Named {
     return @($Resources | Where-Object { $null -ne $_ -and $_.name -eq $Name })
 }
 
+function Get-OptionalPropertyValue {
+    param(
+        [Parameter(Mandatory = $true)][object]$Object,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -eq $property) {
+        return $null
+    }
+    return $property.Value
+}
+
 $configuredCloudId = (& yc config get cloud-id).Trim()
 if ($LASTEXITCODE -ne 0) {
     throw "Unable to read the configured cloud ID"
@@ -122,6 +135,7 @@ foreach ($cluster in $clusterMatches) {
                     health = $_.health
                     subnet_id = $_.subnet_id
                     assign_public_ip = [bool]$_.assign_public_ip
+                    public_ip = Get-OptionalPropertyValue -Object $_ -Name "public_ip"
                 }
             }
         )
