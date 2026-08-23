@@ -5,15 +5,17 @@ Compute Cloud VM. The accepted database transport is verified HTTPS to the
 public endpoint of the existing Managed ClickHouse host.
 
 ```text
-temporary validation                         future ingress milestone
-API client /32                               API Gateway in the VPC
-        | public TCP 8000                        | private HTTP integration
-        v                                        v
-                     Compute VM: wb-tool-api-vm
-                                  |
-                                  | public egress, TLS/SNI TCP 8443
-                                  v
-                  Managed ClickHouse public host
+Client
+  | HTTPS + opaque Bearer credential
+  v
+Yandex API Gateway
+  | Cloud Function authorizer (fail closed)
+  | private VPC HTTP integration
+  v
+Compute VM Tool API:8000
+  | public egress, TLS/SNI TCP 8443
+  v
+Managed ClickHouse public host
 ```
 
 The application still uses the ClickHouse FQDN. Inside the container, Docker
@@ -25,7 +27,9 @@ certificate verification.
 The Compute VM design is the backend that passed the full Tool API, data-count,
 and DDL-denial certification. Earlier private Serverless Container and private
 VM-to-ClickHouse 8123 paths are historical implementation context, not the
-recommended deployment. API Gateway remains a separate milestone.
+recommended deployment. The production client entry point is an authenticated
+API Gateway attached to the same VPC; direct public VM access on port 8000 is
+removed after gateway certification.
 
 ## Deployment contract
 
@@ -219,8 +223,8 @@ ClickHouse emits `DDL_REJECTED reason=readonly`; transport and unexpected
 database responses remain inconclusive failures. No DDL is exposed through the
 Tool API.
 
-When the temporary public API path is permitted, run the complete endpoint
-suite:
+When an explicitly restricted temporary public API path is permitted, run the
+complete endpoint suite:
 
 ```powershell
 $env:WB_TOOL_API_URL = 'http://<temporary-vm-public-ip>:8000'
@@ -232,6 +236,95 @@ It checks liveness, readiness, current-run metadata, every Tool API endpoint,
 alias and canonical metric resolution, non-empty timeseries, request IDs, and
 evidence run IDs. Do not widen a security group solely to run this optional
 external check.
+
+## Authenticated API Gateway
+
+Repository-controlled Gateway assets are under `deploy/api-gateway/` and
+`scripts/cloud/`:
+
+- `openapi.yaml` defines only the eleven supported Tool API routes. Every route
+  inherits the HTTP Bearer security scheme; there is no anonymous catch-all or
+  `/docs` route.
+- `authorizer/handler.py` is a small fail-closed Cloud Function handler. It
+  reads the expected opaque credential from direct Lockbox secret injection,
+  parses the documented API Gateway authorizer event, and compares credentials
+  using `hmac.compare_digest` without logging either value.
+- `deploy_api_gateway.ps1` creates or uniquely reuses one Gateway, one
+  authorizer function and version, one dedicated service account, and one
+  dedicated authentication secret and version.
+- `smoke_test_api_gateway.py` validates missing, invalid, and valid Bearer
+  behavior plus the complete Tool API contract.
+
+The deployment service account receives only `functions.functionInvoker` on
+the authorizer function and `lockbox.payloadViewer` on the authentication
+secret. The deployment identity receives `iam.serviceAccounts.user` only on
+that dedicated service account so it can attach the identity. No folder-wide
+editor or administrator role is required by the runtime architecture.
+
+The generated credential contains 32 random bytes, is passed to Lockbox through
+standard input, and is never printed, written to state, or placed in a command
+argument. The exact secret version/key is injected into
+`WB_API_BEARER_TOKEN` when the function version is created. The function has
+128 MiB RAM, a three-second timeout, no provisioned instances, and no runtime
+Lockbox API call per request.
+
+Plan the deployment first using environment-specific values:
+
+```powershell
+.\scripts\cloud\deploy_api_gateway.ps1 `
+  -ExpectedCloudId '<cloud-id>' `
+  -ExpectedFolderId '<folder-id>' `
+  -ExpectedSubjectId '<deployment-user-id>' `
+  -BackendBaseUrl 'http://<vm-private-ip>:8000' `
+  -PlanOnly
+```
+
+After reviewing the plan, remove `-PlanOnly` and add
+`-ValidateAndCloseDirectAccess`. The deployer performs four direct function
+authorizer probes, waits for authenticated Gateway health, runs the complete
+Gateway smoke suite, removes only TCP 8000 client `/32` rules, and runs the
+complete smoke suite again. It preserves TCP 22 administration rules, egress,
+and `198.19.0.0/16 -> TCP 8000`.
+
+The OpenAPI specification uses deployment variables for the private backend
+URL, function ID, and invocation service-account ID. HTTP integrations preserve
+the original method, request body, query parameters, content type, and request
+headers while explicitly stripping the client `Authorization` header before
+forwarding to the VM. Gateway request logging is disabled so Bearer credentials
+cannot enter Gateway logs.
+
+Attaching the Gateway to the VPC creates Yandex-managed service subnets from
+`198.19.0.0/16`. The network must already contain subnets in every availability
+zone. The VM security group permits that reserved range on TCP 8000 and does
+not expose the backend to `0.0.0.0/0`.
+
+The successful smoke output must contain HTTP 200 for:
+
+- `GET /health/live`, `/health/ready`, and `/v1/meta/current-run`;
+- every POST tool route for country/indicator search, timeseries, snapshot,
+  trend, comparison, correlation, and data quality.
+
+It also requires the certified run ID, alias and canonical GDP metric
+resolution, non-empty timeseries, request IDs, and preserved evidence run IDs.
+Requests with missing or invalid credentials must return HTTP 401 or 403.
+
+Non-secret deployment state is stored outside Git below
+`%USERPROFILE%\.wb-insight\api-gateway`. It contains resource and operation IDs,
+the Gateway domain, and the secret version/key selector, but never the Bearer
+value.
+
+### Gateway rollback
+
+If authorizer or Gateway validation fails before SG cleanup, leave the VM SG
+unchanged and correct or roll back only the Gateway specification/function
+version. The certified VM backend remains available through its currently
+restricted maintenance rule.
+
+If a post-cleanup Gateway regression occurs, first restore the last verified
+Gateway specification or authorizer version. Re-adding a temporary client
+`/32 -> TCP 8000` rule is an explicitly approved emergency action only; never
+open `0.0.0.0/0`, remove the permanent `198.19.0.0/16` rule, or make Gateway
+routes anonymous.
 
 ## Rollout, rollback, and recovery
 
@@ -271,9 +364,8 @@ ClickHouse, networking, Lockbox, or the service account to roll back an image.
 - Review serial and journal output before sharing it; retain only sanitized
   certification markers.
 
-## Future API Gateway milestone
+## Next milestone: Yandex AI Studio
 
-API Gateway is a separate, explicitly approved deployment. When approved,
-connect it to the VPC and integrate HTTP with the VM private endpoint on port
-8000. Validate the gateway before removing the temporary public API rule. The
-gateway milestone does not change the certified VM-to-ClickHouse TLS transport.
+Yandex AI Studio integration is a separate future milestone. It must use the
+authenticated Gateway domain and must not receive direct VM, ClickHouse, or
+Lockbox access. No AI Studio resource is part of this deployment.
