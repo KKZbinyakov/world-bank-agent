@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -93,10 +94,20 @@ def assert_run_ids(values: list[Any], expected_run_id: str) -> None:
         raise SmokeFailure(f"evidence run IDs did not match the expected run: {sorted(observed)}")
 
 
-def run_smoke(base_url: str, expected: ExpectedDataset, timeout: float) -> None:
+def run_smoke(
+    base_url: str,
+    expected: ExpectedDataset,
+    timeout: float,
+    *,
+    headers: Mapping[str, str] | None = None,
+    local_address: str | None = None,
+) -> None:
+    transport = httpx.HTTPTransport(local_address=local_address) if local_address else None
     with httpx.Client(
         base_url=base_url.rstrip("/"),
+        headers=headers,
         timeout=httpx.Timeout(timeout),
+        transport=transport,
         trust_env=False,
     ) as client:
         live = checked_json(client, "GET", "/health/live")
