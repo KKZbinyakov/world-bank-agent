@@ -275,7 +275,7 @@ def test_live_russian_trend_builds_verified_evidence_without_value_error() -> No
         for item in result.ledger.entries
         if item.json_pointer.endswith("/linear_slope_per_year")
     )
-    assert slope.value_kind == "statistic"
+    assert slope.value_kind == "trend_linear_slope_per_year"
     assert slope.year is None
     assert result.tool_name == "calculate_trend_v1"
     assert result.ledger.entries
@@ -324,7 +324,7 @@ def test_live_russian_correlation_builds_verified_product_contract() -> None:
         request_model.model_validate(result.arguments).model_dump(mode="json", exclude_none=True)
         == result.arguments
     )
-    assert any(item.value_kind == "correlation" for item in result.ledger.entries)
+    assert any(item.value_kind == "correlation_coefficient" for item in result.ledger.entries)
     assert any(item.value_kind == "sample_size" for item in result.ledger.entries)
     assert any(item.json_pointer.endswith("/dropped_pairs") for item in result.ledger.entries)
     y_value = next(

@@ -1,0 +1,78 @@
+{
+  "request_id": "req-compare-sanitized",
+  "tool": "compare_countries",
+  "elapsed_ms": 1.0,
+  "data": {
+    "run_id": "run-compare-sanitized",
+    "source_id": 2,
+    "indicator_code": "NY.GDP.PCAP.CD",
+    "indicator_alias": "gdp_per_capita",
+    "unit": "current US$",
+    "display_unit": "US$ / person",
+    "dimensions_json": "{}",
+    "year": 2024,
+    "descending": true,
+    "mean": 14558.26497837255,
+    "median": 14558.26497837255,
+    "entries": [
+      {
+        "country_code": "RUS",
+        "country_name": "Russian Federation",
+        "year": 2024,
+        "value": 14961.8974609375,
+        "rank": 1,
+        "difference_from_mean": 403.6324825649499,
+        "difference_from_median": 403.6324825649499,
+        "percent_difference_from_median": 2.7725315012783307
+      },
+      {
+        "country_code": "KAZ",
+        "country_name": "Kazakhstan",
+        "year": 2024,
+        "value": 14154.6324958076,
+        "rank": 2,
+        "difference_from_mean": -403.6324825649499,
+        "difference_from_median": -403.6324825649499,
+        "percent_difference_from_median": -2.7725315012783307
+      }
+    ],
+    "evidence": [
+      {
+        "run_id": "run-compare-sanitized",
+        "source_id": 2,
+        "indicator_code": "NY.GDP.PCAP.CD",
+        "indicator_alias": "gdp_per_capita",
+        "indicator_name": "GDP per capita (current US$)",
+        "indicator_name_ru": "ВВП на душу населения",
+        "indicator_category": "economy",
+        "unit": "current US$",
+        "display_unit": "US$ / person",
+        "country_code": "RUS",
+        "country_name": "Russian Federation",
+        "year": 2024,
+        "value": 14961.8974609375,
+        "dimensions_json": "{}",
+        "is_missing": false
+      },
+      {
+        "run_id": "run-compare-sanitized",
+        "source_id": 2,
+        "indicator_code": "NY.GDP.PCAP.CD",
+        "indicator_alias": "gdp_per_capita",
+        "indicator_name": "GDP per capita (current US$)",
+        "indicator_name_ru": "ВВП на душу населения",
+        "indicator_category": "economy",
+        "unit": "current US$",
+        "display_unit": "US$ / person",
+        "country_code": "KAZ",
+        "country_name": "Kazakhstan",
+        "year": 2024,
+        "value": 14154.6324958076,
+        "dimensions_json": "{}",
+        "is_missing": false
+      }
+    ],
+    "missing_countries": [],
+    "warnings": []
+  }
+}

@@ -20,16 +20,6 @@ ClaimKind = Literal[
     "percentage",
     "sample_size",
 ]
-EvidenceValueKind = Literal[
-    "observation",
-    "statistic",
-    "percentage",
-    "ranking",
-    "correlation",
-    "sample_size",
-    "year",
-    "count",
-]
 ConversationMode = Literal["latest", "latest_available", "common_year", "year"]
 ValueToolName = Literal[
     "get_timeseries_v1",
@@ -39,6 +29,35 @@ ValueToolName = Literal[
     "calculate_correlation_v1",
     "get_data_quality_v1",
 ]
+
+
+class EvidenceKind(StrEnum):
+    """Semantic meaning of one numeric value extracted from a Tool API result."""
+
+    OBSERVATION = "observation"
+    MEAN = "mean"
+    MEDIAN = "median"
+    RANK = "rank"
+    DIFFERENCE_FROM_MEAN = "difference_from_mean"
+    DIFFERENCE_FROM_MEDIAN = "difference_from_median"
+    PERCENT_DIFFERENCE_FROM_MEDIAN = "percent_difference_from_median"
+    CORRELATION_COEFFICIENT = "correlation_coefficient"
+    SAMPLE_SIZE = "sample_size"
+    DROPPED_PAIR_COUNT = "dropped_pair_count"
+    TREND_START_VALUE = "trend_start_value"
+    TREND_END_VALUE = "trend_end_value"
+    TREND_ABSOLUTE_CHANGE = "trend_absolute_change"
+    TREND_PERCENT_CHANGE = "trend_percent_change"
+    TREND_CAGR_PERCENT = "trend_cagr_percent"
+    TREND_AVERAGE_ANNUAL_CHANGE = "trend_average_annual_change"
+    TREND_LINEAR_SLOPE_PER_YEAR = "trend_linear_slope_per_year"
+    TREND_ANNUALIZED_CHANGE_VOLATILITY_PERCENT = "trend_annualized_change_volatility_percent"
+    OBSERVATION_COUNT = "observation_count"
+    MISSING_COUNT = "missing_count"
+    COVERAGE_PERCENT = "coverage_percent"
+    YEAR = "year"
+    COUNT = "count"
+    OTHER = "other"
 
 
 class PlanIntent(StrEnum):
@@ -114,6 +133,7 @@ class EvidenceReference(FrozenAgentModel):
     """A compact, externally safe citation into the request evidence ledger."""
 
     evidence_id: str
+    kind: EvidenceKind | None = None
     tool_name: str
     request_id: str
     run_id: str
@@ -423,12 +443,18 @@ class EvidenceItem(FrozenAgentModel):
     year: int | None = None
     period: str | None = None
     value: float | None = None
-    value_kind: EvidenceValueKind | None = None
+    kind: EvidenceKind | None = None
     unit: str | None = None
     display_unit: str | None = None
     warnings: tuple[str, ...] = ()
     json_pointer: str
     response_hash: str
+
+    @property
+    def value_kind(self) -> EvidenceKind | None:
+        """Compatibility accessor for callers that predate the semantic kind contract."""
+
+        return self.kind
 
 
 class ModelEvidence(FrozenAgentModel):
@@ -442,9 +468,15 @@ class ModelEvidence(FrozenAgentModel):
     year: int | None = None
     period: str | None = None
     value: float | None = None
-    value_kind: EvidenceValueKind | None = None
+    kind: EvidenceKind | None = None
     unit: str | None = None
     display_unit: str | None = None
+
+    @property
+    def value_kind(self) -> EvidenceKind | None:
+        """Compatibility accessor for callers that predate the semantic kind contract."""
+
+        return self.kind
 
 
 class SanitizedToolResult(FrozenAgentModel):
@@ -491,39 +523,93 @@ def _json_pointer(path: tuple[str, ...]) -> str:
     return "/" + "/".join(escaped)
 
 
-def _value_kind(key: str) -> EvidenceValueKind | None:
+def _evidence_kind(key: str) -> EvidenceKind | None:
     normalized = key.casefold()
-    if normalized in {"coefficient"}:
-        return "correlation"
-    if normalized in {"sample_size", "observation_count"}:
-        return "sample_size"
-    if normalized == "dropped_pairs":
-        return "count"
-    if normalized == "rank":
-        return "ranking"
-    if "percent" in normalized or normalized.endswith("_ratio"):
-        return "percentage"
-    if normalized in {
-        "absolute_change",
-        "average_annual_change",
-        "difference_from_mean",
-        "difference_from_median",
-        "linear_slope_per_year",
-        "mean",
-        "median",
-        "start_value",
-        "end_value",
-        "x_value",
-        "y_value",
-    }:
-        return "statistic"
+    exact = {
+        "coefficient": EvidenceKind.CORRELATION_COEFFICIENT,
+        "sample_size": EvidenceKind.SAMPLE_SIZE,
+        "dropped_pairs": EvidenceKind.DROPPED_PAIR_COUNT,
+        "rank": EvidenceKind.RANK,
+        "mean": EvidenceKind.MEAN,
+        "median": EvidenceKind.MEDIAN,
+        "difference_from_mean": EvidenceKind.DIFFERENCE_FROM_MEAN,
+        "difference_from_median": EvidenceKind.DIFFERENCE_FROM_MEDIAN,
+        "percent_difference_from_median": EvidenceKind.PERCENT_DIFFERENCE_FROM_MEDIAN,
+        "start_value": EvidenceKind.TREND_START_VALUE,
+        "end_value": EvidenceKind.TREND_END_VALUE,
+        "absolute_change": EvidenceKind.TREND_ABSOLUTE_CHANGE,
+        "percent_change": EvidenceKind.TREND_PERCENT_CHANGE,
+        "cagr_percent": EvidenceKind.TREND_CAGR_PERCENT,
+        "average_annual_change": EvidenceKind.TREND_AVERAGE_ANNUAL_CHANGE,
+        "linear_slope_per_year": EvidenceKind.TREND_LINEAR_SLOPE_PER_YEAR,
+        "annualized_change_volatility_percent": (
+            EvidenceKind.TREND_ANNUALIZED_CHANGE_VOLATILITY_PERCENT
+        ),
+        "observation_count": EvidenceKind.OBSERVATION_COUNT,
+        "missing_count": EvidenceKind.MISSING_COUNT,
+        "x_value": EvidenceKind.OBSERVATION,
+        "y_value": EvidenceKind.OBSERVATION,
+        "value": EvidenceKind.OBSERVATION,
+    }
+    if normalized in exact:
+        return exact[normalized]
+    if normalized.endswith("_ratio"):
+        return EvidenceKind.COVERAGE_PERCENT
     if normalized.endswith("year") or normalized == "year":
-        return "year"
+        return EvidenceKind.YEAR
     if normalized.endswith("count") or normalized in {"row_count", "expected_years"}:
-        return "count"
-    if normalized == "value":
-        return "observation"
+        return EvidenceKind.COUNT
     return None
+
+
+_METRIC_UNIT_KINDS = {
+    EvidenceKind.OBSERVATION,
+    EvidenceKind.MEAN,
+    EvidenceKind.MEDIAN,
+    EvidenceKind.DIFFERENCE_FROM_MEAN,
+    EvidenceKind.DIFFERENCE_FROM_MEDIAN,
+    EvidenceKind.TREND_START_VALUE,
+    EvidenceKind.TREND_END_VALUE,
+    EvidenceKind.TREND_ABSOLUTE_CHANGE,
+}
+_METRIC_PER_YEAR_KINDS = {
+    EvidenceKind.TREND_AVERAGE_ANNUAL_CHANGE,
+    EvidenceKind.TREND_LINEAR_SLOPE_PER_YEAR,
+}
+_PERCENT_KINDS = {
+    EvidenceKind.PERCENT_DIFFERENCE_FROM_MEDIAN,
+    EvidenceKind.TREND_PERCENT_CHANGE,
+    EvidenceKind.TREND_CAGR_PERCENT,
+    EvidenceKind.TREND_ANNUALIZED_CHANGE_VOLATILITY_PERCENT,
+    EvidenceKind.COVERAGE_PERCENT,
+}
+
+
+def _per_year_unit(unit: str | None) -> str | None:
+    return f"{unit} / year" if unit else None
+
+
+def _semantic_units(
+    kind: EvidenceKind,
+    key: str,
+    context: Mapping[str, object],
+) -> tuple[str | None, str | None]:
+    """Assign units from value semantics instead of inheriting the metric blindly."""
+
+    prefix = key[0] if key in {"x_value", "y_value"} else None
+    raw_unit = context.get(f"{prefix}_unit") if prefix else context.get("unit")
+    raw_display_unit = (
+        context.get(f"{prefix}_display_unit") if prefix else context.get("display_unit")
+    )
+    unit = str(raw_unit) if raw_unit is not None else None
+    display_unit = str(raw_display_unit) if raw_display_unit is not None else None
+    if kind in _METRIC_UNIT_KINDS:
+        return unit, display_unit
+    if kind in _METRIC_PER_YEAR_KINDS:
+        return _per_year_unit(unit), _per_year_unit(display_unit)
+    if kind in _PERCENT_KINDS:
+        return "%", "%"
+    return None, None
 
 
 def _warnings(node: Mapping[str, object]) -> tuple[str, ...]:
@@ -553,9 +639,13 @@ def _context(parent: Mapping[str, object], node: Mapping[str, object]) -> dict[s
         "x_source_id",
         "x_indicator_code",
         "x_indicator_alias",
+        "x_unit",
+        "x_display_unit",
         "y_source_id",
         "y_indicator_code",
         "y_indicator_alias",
+        "y_unit",
+        "y_display_unit",
     ):
         if key in node and node[key] is not None:
             merged[key] = node[key]
@@ -644,7 +734,7 @@ class EvidenceLedger(FrozenAgentModel):
                 numeric_keys = {
                     key
                     for key, item in object_node.items()
-                    if _value_kind(key) is not None
+                    if _evidence_kind(key) is not None
                     and isinstance(item, (int, float))
                     and not isinstance(item, bool)
                 }
@@ -712,7 +802,7 @@ class EvidenceLedger(FrozenAgentModel):
                         )
                     )
                 for key, item in object_node.items():
-                    kind = _value_kind(key)
+                    kind = _evidence_kind(key)
                     if (
                         kind is not None
                         and isinstance(item, (int, float))
@@ -739,6 +829,11 @@ class EvidenceLedger(FrozenAgentModel):
                             else related_metric_keys[0]
                             if related_metric_keys
                             else None
+                        )
+                        semantic_unit, semantic_display_unit = _semantic_units(
+                            kind,
+                            key,
+                            context,
                         )
                         items.append(
                             EvidenceItem(
@@ -784,17 +879,9 @@ class EvidenceLedger(FrozenAgentModel):
                                 ),
                                 period=_period(context),
                                 value=float(item),
-                                value_kind=kind,
-                                unit=(
-                                    str(context["unit"])
-                                    if context.get("unit") is not None
-                                    else None
-                                ),
-                                display_unit=(
-                                    str(context["display_unit"])
-                                    if context.get("display_unit") is not None
-                                    else None
-                                ),
+                                kind=kind,
+                                unit=semantic_unit,
+                                display_unit=semantic_display_unit,
                                 warnings=node_warnings,
                                 json_pointer=_json_pointer(item_path),
                                 response_hash=response_hash,
@@ -847,22 +934,39 @@ class EvidenceLedger(FrozenAgentModel):
     def model_catalog(self) -> tuple[ModelEvidence, ...]:
         """Expose safe evidence facts with stable request-local opaque identifiers."""
 
-        return tuple(
-            ModelEvidence(
-                evidence_id=item.evidence_id,
-                tool=item.tool_name,
-                country=item.country_code or item.country_name,
-                country_name=item.country_name,
-                metric=item.alias or item.metric_key or item.indicator_code,
-                year=item.year,
-                period=item.period,
-                value=item.value,
-                value_kind=item.value_kind,
-                unit=item.unit,
-                display_unit=item.display_unit,
+        catalog: list[ModelEvidence] = []
+        seen: set[tuple[object, ...]] = set()
+        for item in self.entries:
+            identity = (
+                item.kind,
+                item.country_code or item.country_name,
+                item.metric_key or item.alias or item.indicator_code,
+                item.year,
+                item.period,
+                item.value,
+                item.unit,
+                item.display_unit,
             )
-            for item in self.entries
-        )
+            if item.kind is EvidenceKind.OBSERVATION and identity in seen:
+                continue
+            if item.kind is EvidenceKind.OBSERVATION:
+                seen.add(identity)
+            catalog.append(
+                ModelEvidence(
+                    evidence_id=item.evidence_id,
+                    tool=item.tool_name,
+                    country=item.country_code or item.country_name,
+                    country_name=item.country_name,
+                    metric=item.alias or item.metric_key or item.indicator_code,
+                    year=item.year,
+                    period=item.period,
+                    value=item.value,
+                    kind=item.kind,
+                    unit=item.unit,
+                    display_unit=item.display_unit,
+                )
+            )
+        return tuple(catalog)
 
 
 _DATA_BACKED_CLAIM_KINDS = {
@@ -912,6 +1016,7 @@ class DraftClaim(FrozenAgentModel):
     year: int | None = None
     numeric_value: float | None = None
     unit: str | None = None
+    evidence_kind: EvidenceKind | None = None
     evidence_refs: tuple[str, ...]
 
 
