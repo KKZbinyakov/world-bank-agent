@@ -41,6 +41,12 @@ param(
     [ValidateRange(10, 600)]
     [int]$FunctionTimeoutSeconds,
 
+    [ValidateRange(1, 8)]
+    [int]$MaxModelRounds = 4,
+
+    [ValidateRange(1, 16)]
+    [int]$MaxToolCalls = 8,
+
     [string]$AgentServiceAccountName = "wb-insight-ai-agent",
     [string]$AgentFunctionName = "wb-insight-ai-agent",
     [string]$GatewaySpecPath = "",
@@ -53,6 +59,7 @@ Set-StrictMode -Version Latest
 
 $repositoryRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 $requirementsPath = Join-Path $repositoryRoot "deploy\ai-agent\requirements.txt"
+$mutationOperationIds = [Collections.Generic.List[string]]::new()
 
 function Invoke-YcJson {
     param([Parameter(Mandatory = $true)][string[]]$Arguments)
@@ -78,7 +85,15 @@ function Assert-CloudContext {
         throw "Unable to verify folder context"
     }
     $subject = Invoke-YcJson @("iam", "whoami", "--format", "json")
-    $subjectId = if ($subject.id) { [string]$subject.id } else { [string]$subject }
+    $subjectId = if ($subject -is [string]) {
+        [string]$subject
+    }
+    elseif ($subject.PSObject.Properties.Name -contains "id") {
+        [string]$subject.id
+    }
+    else {
+        throw "Unable to identify the current Yandex Cloud subject"
+    }
     if (
         $cloudId -ne $ExpectedCloudId -or
         $folderId -ne $FolderId -or
@@ -117,6 +132,7 @@ function Invoke-AsyncMutation {
     if ($LASTEXITCODE -ne 0) {
         throw "Cloud operation did not complete successfully"
     }
+    $mutationOperationIds.Add([string]$operation.id)
     return [string]$operation.id
 }
 
@@ -133,10 +149,15 @@ function Ensure-AccessBinding {
         "list-access-bindings", "--id", $ResourceId, "--format", "json"
     )
     $response = Invoke-YcJson $listArguments
-    $bindings = if ($null -ne $response -and $null -ne $response.access_bindings) {
+    $bindings = if ($null -eq $response) {
+        @()
+    }
+    elseif ($response.PSObject.Properties.Name -contains "access_bindings") {
         @($response.access_bindings)
     }
-    else { @() }
+    else {
+        @($response)
+    }
     $exists = @(
         $bindings | Where-Object {
             $null -ne $_ -and
@@ -157,10 +178,15 @@ function Ensure-AccessBinding {
     )
     Invoke-AsyncMutation $addArguments | Out-Null
     $updated = Invoke-YcJson $listArguments
-    $updatedBindings = if ($null -ne $updated -and $null -ne $updated.access_bindings) {
+    $updatedBindings = if ($null -eq $updated) {
+        @()
+    }
+    elseif ($updated.PSObject.Properties.Name -contains "access_bindings") {
         @($updated.access_bindings)
     }
-    else { @() }
+    else {
+        @($updated)
+    }
     $observed = @(
         $updatedBindings | Where-Object {
             $null -ne $_ -and
@@ -246,6 +272,8 @@ $plan = [ordered]@{
     function = $AgentFunctionName
     memory_mb = $FunctionMemoryMb
     timeout_seconds = $FunctionTimeoutSeconds
+    max_model_rounds = $MaxModelRounds
+    max_tool_calls = $MaxToolCalls
     provisioned_instances = 0
     update_gateway = [bool]$ApplyGatewayRoute
     apply = [bool]$Apply
@@ -281,12 +309,15 @@ if ($null -eq $agentFunction) {
 
 # Minimum runtime bindings:
 # - agent SA: ai.languageModels.user on the folder;
+# - agent SA: ai.assistants.editor on the folder for Responses API state;
 # - agent SA: lockbox.payloadViewer on the existing auth secret;
 # - Gateway invocation SA: functions.functionInvoker on the agent function.
 Ensure-AccessBinding @("iam", "service-account") ([string]$agentServiceAccount.id) `
     "iam.serviceAccounts.user" "userAccount" $ExpectedSubjectId
 Ensure-AccessBinding @("resource-manager", "folder") $FolderId `
     "ai.languageModels.user" "serviceAccount" ([string]$agentServiceAccount.id)
+Ensure-AccessBinding @("resource-manager", "folder") $FolderId `
+    "ai.assistants.editor" "serviceAccount" ([string]$agentServiceAccount.id)
 Ensure-AccessBinding @("lockbox", "secret") $ExistingAuthSecretId `
     "lockbox.payloadViewer" "serviceAccount" ([string]$agentServiceAccount.id)
 Ensure-AccessBinding @("serverless", "function") ([string]$agentFunction.id) `
@@ -300,7 +331,10 @@ $versions = @(
     )
 )
 $sourceHash = Get-DeploymentSourceHash
-$description = "agent-source-sha256=$sourceHash;model=$ModelUri"
+$description = (
+    "agent-source-sha256=$sourceHash;model=$ModelUri;" +
+    "rounds=$MaxModelRounds;tools=$MaxToolCalls"
+)
 $matchingVersions = @($versions | Where-Object { $_.description -eq $description })
 if ($matchingVersions.Count -gt 1) {
     throw "Refusing duplicate matching agent function versions"
@@ -324,6 +358,8 @@ if ($matchingVersions.Count -eq 0) {
             "--environment", "WB_AI_MODEL_URI=$ModelUri",
             "--environment", "YC_AI_RESPONSES_ENDPOINT=$ResponsesEndpoint",
             "--environment", "WB_TOOL_API_GATEWAY_URL=$ToolGatewayBaseUrl",
+            "--environment", "MAX_MODEL_ROUNDS=$MaxModelRounds",
+            "--environment", "MAX_TOOL_CALLS=$MaxToolCalls",
             "--secret", (
                 "id=$ExistingAuthSecretId,version-id=$ExistingAuthSecretVersionId," +
                 "key=$ExistingAuthSecretKey,environment-variable=WB_TOOL_API_BEARER_TOKEN"
@@ -348,4 +384,21 @@ if ($ApplyGatewayRoute) {
     ) | Out-Null
 }
 
-Write-Output "Deployment complete; run smoke_test_ai_agent.py with an in-memory credential."
+$deployedVersions = @(
+    Invoke-YcJson @(
+        "serverless", "function", "version", "list",
+        "--function-id", [string]$agentFunction.id,
+        "--format", "json"
+    )
+)
+$selectedVersions = @($deployedVersions | Where-Object { $_.description -eq $description })
+if ($selectedVersions.Count -ne 1) {
+    throw "Expected exactly one matching deployed function version"
+}
+[ordered]@{
+    status = "complete"
+    service_account_id = [string]$agentServiceAccount.id
+    function_id = [string]$agentFunction.id
+    function_version_id = [string]$selectedVersions[0].id
+    operation_ids = @($mutationOperationIds)
+} | ConvertTo-Json -Depth 4
