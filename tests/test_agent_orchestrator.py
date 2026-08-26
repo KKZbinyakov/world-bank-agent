@@ -8,6 +8,7 @@ import json
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from statistics import fmean, median
 
 import httpx
 import pytest
@@ -46,6 +47,63 @@ from wb_insight.agent.verifier import EvidenceVerifier, deterministic_evidence_d
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+def _compare_data(run_id: str, arguments: Mapping[str, object]) -> dict[str, object]:
+    requested = arguments.get("countries")
+    countries = (
+        tuple(str(item) for item in requested) if isinstance(requested, list) else ("RUS", "KAZ")
+    )
+    names = {"RUS": "Russian Federation", "KAZ": "Kazakhstan", "TUR": "Türkiye"}
+    available_values = {"RUS": 120.0, "KAZ": 100.0, "TUR": 80.0}
+    values = [available_values.get(country, 50.0) for country in countries]
+    mean_value = fmean(values)
+    median_value = float(median(values))
+    ordered = sorted(zip(countries, values, strict=True), key=lambda item: item[1], reverse=True)
+    entries = [
+        {
+            "country_code": country,
+            "country_name": names.get(country, country),
+            "year": 2024,
+            "value": value,
+            "rank": index,
+            "difference_from_mean": value - mean_value,
+            "difference_from_median": value - median_value,
+            "percent_difference_from_median": (value - median_value) / abs(median_value) * 100,
+        }
+        for index, (country, value) in enumerate(ordered, start=1)
+    ]
+    evidence = [
+        {
+            "run_id": run_id,
+            "source_id": 2,
+            "indicator_code": "NY.GDP.PCAP.CD",
+            "indicator_alias": "gdp_per_capita_current_usd",
+            "unit": "current US$",
+            "display_unit": "USD/person",
+            "country_code": country,
+            "country_name": names.get(country, country),
+            "year": 2024,
+            "value": value,
+        }
+        for country, value in ordered
+    ]
+    return {
+        "run_id": run_id,
+        "source_id": 2,
+        "indicator_code": "NY.GDP.PCAP.CD",
+        "indicator_alias": "gdp_per_capita_current_usd",
+        "unit": "current US$",
+        "display_unit": "USD/person",
+        "year": 2024,
+        "descending": True,
+        "mean": mean_value,
+        "median": median_value,
+        "entries": entries,
+        "evidence": evidence,
+        "missing_countries": [],
+        "warnings": [],
+    }
+
+
 def test_model_configuration_defaults_to_flash_with_alice_as_operational_rollback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -81,6 +139,13 @@ class FakeGateway:
     ) -> dict[str, object]:
         self.events.append(name)
         self.calls.append((name, dict(arguments)))
+        if name == "compare_countries_v1":
+            return {
+                "request_id": f"req-{len(self.calls)}",
+                "tool": "compare_countries",
+                "elapsed_ms": 1.0,
+                "data": _compare_data(self.run_id, arguments),
+            }
         return {
             "request_id": f"req-{len(self.calls)}",
             "tool": "get_timeseries",

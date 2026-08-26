@@ -231,7 +231,7 @@ def _correlation_ledger() -> EvidenceLedger:
 def test_correlation_coefficient_and_sample_size_are_checked() -> None:
     ledger = _correlation_ledger()
     coefficient = next(
-        item.evidence_id for item in ledger.entries if item.value_kind == "correlation"
+        item.evidence_id for item in ledger.entries if item.value_kind == "correlation_coefficient"
     )
     sample = next(item.evidence_id for item in ledger.entries if item.value_kind == "sample_size")
     claims = (
@@ -262,7 +262,7 @@ def test_correlation_coefficient_and_sample_size_are_checked() -> None:
 def test_correlation_causal_wording_requires_noncausation_handling() -> None:
     ledger = _correlation_ledger()
     coefficient = next(
-        item.evidence_id for item in ledger.entries if item.value_kind == "correlation"
+        item.evidence_id for item in ledger.entries if item.value_kind == "correlation_coefficient"
     )
     causal = DraftClaim(
         claim_id="correlation",
@@ -281,7 +281,7 @@ def test_correlation_causal_wording_requires_noncausation_handling() -> None:
 def test_correlation_noncausation_disclaimer_is_not_a_causal_assertion() -> None:
     ledger = _correlation_ledger()
     coefficient = next(
-        item.evidence_id for item in ledger.entries if item.value_kind == "correlation"
+        item.evidence_id for item in ledger.entries if item.value_kind == "correlation_coefficient"
     )
     descriptive = DraftClaim(
         claim_id="correlation",
@@ -299,7 +299,7 @@ def test_correlation_noncausation_disclaimer_is_not_a_causal_assertion() -> None
 def test_causal_assertion_remains_rejected_when_followed_by_disclaimer() -> None:
     ledger = _correlation_ledger()
     coefficient = next(
-        item.evidence_id for item in ledger.entries if item.value_kind == "correlation"
+        item.evidence_id for item in ledger.entries if item.value_kind == "correlation_coefficient"
     )
     causal = DraftClaim(
         claim_id="correlation",
@@ -341,7 +341,7 @@ def test_unsupported_ranking_is_rejected() -> None:
             },
         },
     )
-    rank_ref = next(item.evidence_id for item in ledger.entries if item.value_kind == "ranking")
+    rank_ref = next(item.evidence_id for item in ledger.entries if item.value_kind == "rank")
     claim = DraftClaim(
         claim_id="rank",
         kind="ranking",
@@ -383,7 +383,7 @@ def test_coverage_ratio_can_be_verified_as_a_display_percentage() -> None:
         },
     )
     coverage_ref = next(
-        item.evidence_id for item in ledger.entries if item.value_kind == "percentage"
+        item.evidence_id for item in ledger.entries if item.value_kind == "coverage_percent"
     )
     claim = DraftClaim(
         claim_id="coverage",
@@ -456,7 +456,7 @@ def test_model_evidence_catalog_has_stable_opaque_ids_and_safe_fields() -> None:
         "year": 2024,
         "period": "2024-2024",
         "value": 100.04,
-        "value_kind": "observation",
+        "kind": "observation",
         "unit": "current US$",
         "display_unit": "USD/person",
     }

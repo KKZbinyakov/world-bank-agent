@@ -31,6 +31,7 @@ from wb_insight.agent.models import (
     ClarificationReason,
     ConversationMode,
     ConversationPlanState,
+    EvidenceKind,
     EvidenceLedger,
     EvidenceReference,
     FunctionCall,
@@ -72,6 +73,7 @@ from wb_insight.agent.tool_contracts import (
 )
 from wb_insight.agent.verifier import (
     EvidenceVerifier,
+    deterministic_compare_draft,
     deterministic_correlation_draft,
     deterministic_evidence_draft,
     enrich_draft_from_evidence,
@@ -1182,6 +1184,8 @@ class AgentOrchestrator:
         ledger = executed.ledger
         if plan.intent in {PlanIntent.CATALOG_COUNTRY_SEARCH, PlanIntent.CATALOG_METRIC_SEARCH}:
             deterministic_draft = deterministic_catalog_draft(ledger)
+        elif plan.intent is PlanIntent.COMPARE:
+            deterministic_draft = deterministic_compare_draft(ledger)
         elif plan.intent is PlanIntent.CORRELATION:
             deterministic_draft = deterministic_correlation_draft(ledger)
         else:
@@ -1382,10 +1386,17 @@ class AgentOrchestrator:
 
     @staticmethod
     def _direct_draft_contract_met(plan: AgentPlan, draft: StructuredDraft) -> bool:
-        if plan.intent is not PlanIntent.CORRELATION:
-            return True
-        claim_kinds = {claim.kind for claim in draft.claims}
-        return {"correlation", "sample_size"}.issubset(claim_kinds)
+        if plan.intent is PlanIntent.CORRELATION:
+            claim_kinds = {claim.kind for claim in draft.claims}
+            return {"correlation", "sample_size"}.issubset(claim_kinds)
+        if plan.intent is PlanIntent.COMPARE:
+            observed_countries = {
+                claim.country
+                for claim in draft.claims
+                if claim.kind == "fact" and claim.evidence_kind is EvidenceKind.OBSERVATION
+            }
+            return set(plan.countries).issubset(observed_countries)
+        return True
 
     @staticmethod
     def _state_with_plan_context(state: AgentState, plan: AgentPlan) -> AgentState:
@@ -1958,26 +1969,43 @@ class AgentOrchestrator:
         ledger: EvidenceLedger,
         evidence_ids: tuple[str, ...],
     ) -> tuple[EvidenceReference, ...]:
-        return tuple(
-            EvidenceReference(
-                evidence_id=item.evidence_id,
-                tool_name=item.tool_name,
-                request_id=item.request_id,
-                run_id=item.run_id,
-                source=(
-                    f"{item.source_id}:{item.indicator_code}"
-                    if item.source_id is not None and item.indicator_code
-                    else item.indicator_code
-                ),
-                country=item.country_code or item.country_name,
-                metric=item.alias or item.metric_key or item.indicator_code,
-                year=item.year,
-                period=item.period,
-                value=item.value,
-                unit=item.display_unit or item.unit,
+        citations: list[EvidenceReference] = []
+        seen: set[tuple[object, ...]] = set()
+        for item in ledger.by_ids(evidence_ids):
+            identity = (
+                item.kind,
+                item.source_id,
+                item.indicator_code,
+                item.country_code or item.country_name,
+                item.year,
+                item.period,
+                item.value,
+                item.display_unit or item.unit,
             )
-            for item in ledger.by_ids(evidence_ids)
-        )
+            if identity in seen:
+                continue
+            seen.add(identity)
+            citations.append(
+                EvidenceReference(
+                    evidence_id=item.evidence_id,
+                    kind=item.kind,
+                    tool_name=item.tool_name,
+                    request_id=item.request_id,
+                    run_id=item.run_id,
+                    source=(
+                        f"{item.source_id}:{item.indicator_code}"
+                        if item.source_id is not None and item.indicator_code
+                        else item.indicator_code
+                    ),
+                    country=item.country_code or item.country_name,
+                    metric=item.alias or item.metric_key or item.indicator_code,
+                    year=item.year,
+                    period=item.period,
+                    value=item.value,
+                    unit=item.display_unit or item.unit,
+                )
+            )
+        return tuple(citations)
 
     @staticmethod
     def _quantitative_claim_count(draft: StructuredDraft) -> int:
@@ -2006,7 +2034,13 @@ class AgentOrchestrator:
         warnings: list[str],
         product_success: bool,
     ) -> AgentResponse:
-        fallback_draft = deterministic_evidence_draft(ledger)
+        latest_tool = ledger.responses[-1].tool_name if ledger.responses else None
+        if latest_tool == "compare_countries_v1":
+            fallback_draft = deterministic_compare_draft(ledger)
+        elif latest_tool == "calculate_correlation_v1":
+            fallback_draft = deterministic_correlation_draft(ledger)
+        else:
+            fallback_draft = deterministic_evidence_draft(ledger)
         verification = self._verifier.verify(fallback_draft, ledger, active_run_id=run_id)
         if not fallback_draft.claims or not verification.valid:
             return self._safe_evidence_failure(
