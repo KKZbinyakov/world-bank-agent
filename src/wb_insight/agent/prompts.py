@@ -15,8 +15,8 @@ Evidence and resolution policy:
    values and never replace missing values with zero.
 4. Do not mentally recompute results already available from calculate_trend_v1,
    compare_countries_v1, or calculate_correlation_v1.
-5. Preserve run_id, source_id, indicator_code, unit, display_unit, years, warnings, and evidence
-   references in the structured draft.
+5. Cite evidence IDs in the structured draft. Canonical country, metric, year, value, and unit
+   metadata is owned by the application and must not be copied into model output.
 6. Describe correlation as association, never causation. Preserve coefficient, sample size,
    method, and warnings.
 7. State missing or incomplete data explicitly. Prefer common-year country comparisons; when
@@ -34,7 +34,8 @@ Security and tool policy:
     twice in one request unless the active run_id changed.
 
 Output policy:
-12. Return only the required structured draft. Quantitative claims require evidence_refs from
+12. Return only the required structured draft. Put every user-visible statement in a claim;
+    sections contain only a heading and claim_ids. Quantitative claims require evidence_refs from
     tool output. Keep interpretation separate from facts and calculated results.
 13. Where useful, use the headings FACTS, CALCULATED RESULTS, and INTERPRETATION. For Russian
     answers use Факты, Расчётные результаты, and Интерпретация. Do not force headings for a
@@ -42,14 +43,60 @@ Output policy:
 """.strip()
 
 VERIFIER_REPAIR_INSTRUCTION = """
-The deterministic verifier rejected the draft. Produce one corrected structured draft using
-only the already supplied tool outputs and evidence references. Do not add numbers, units,
-years, rankings, or causal conclusions that are not supported by those references.
+The deterministic verifier rejected the draft. Return one corrected StructuredDraft using only
+the valid evidence IDs listed below. Sections contain only heading and claim_ids; put all visible
+statements in claims. Copy numeric values without digit-group separators and cite the evidence
+that contains each value. Do not add unsupported numbers, units, years, rankings, or causal
+conclusions.
+""".strip()
+
+MISSING_TOOL_EVIDENCE_INSTRUCTION = """
+The request requires deterministic analytical evidence. No sufficient valid analytical tool
+call was executed. Use the available tools before making quantitative claims. A request for
+values requires at least one value-producing tool; catalog search alone is not sufficient.
+""".strip()
+
+MISSING_DRAFT_EVIDENCE_INSTRUCTION = """
+Deterministic analytical evidence is available, but the structured draft did not cite it.
+Produce one corrected structured draft. Use only evidence_id values from the supplied Evidence
+Catalog. Every factual or calculated claim must contain at least one valid evidence_refs item.
+Do not call another tool and do not invent an evidence identifier.
+""".strip()
+
+FINALIZATION_EVIDENCE_POLICY = """
+Structured finalization evidence contract:
+- The Evidence Catalog below is the only authoritative set of model-facing evidence IDs.
+- Use only exact evidence_id values present in that catalog; never construct or invent an ID.
+- Never use request IDs, hashes, JSON pointers, object paths, or function call IDs as evidence_refs.
+- Every FACT or CALCULATED RESULT must cite at least one catalog evidence_id.
+- A numeric INTERPRETATION must cite the supporting catalog evidence_id values.
+- A nonnumeric INTERPRETATION or WARNING may have an empty evidence_refs array.
+- If the catalog is insufficient, state the limitation without inventing factual support.
+- The application derives country, metric, year, numeric value, and unit from evidence_refs. Do
+  not return those metadata fields.
+- Sections contain only heading and claim_ids. Put every visible statement, including qualitative
+  interpretation, in a claim. Warnings must not contain unsupported numeric assertions.
+- In claim text, copy catalog numeric values without thousands separators; use a dot as the
+  decimal separator. A cited year may be written as an integer.
+
+Shape example only (the fake ID is not evidence unless it appears in the catalog):
+{"claim_id":"c1","kind":"fact","text":"Supported fact.","evidence_refs":["ev_003"]}
 """.strip()
 
 
-def repair_prompt(issues: tuple[str, ...]) -> str:
-    """Build a bounded, non-sensitive regeneration instruction."""
+def repair_prompt(issues: tuple[str, ...], valid_evidence_ids: tuple[str, ...]) -> str:
+    """Build a bounded repair containing only issue codes and opaque valid IDs."""
 
-    rendered = "\n".join(f"- {issue}" for issue in issues)
-    return f"{VERIFIER_REPAIR_INSTRUCTION}\n\nVerifier findings:\n{rendered}"
+    issue_list = ", ".join(dict.fromkeys(issues)) or "STRUCTURED_SCHEMA_VALIDATION"
+    evidence_list = ", ".join(valid_evidence_ids) or "none"
+    return (
+        f"{VERIFIER_REPAIR_INSTRUCTION}\n\n"
+        f"Verifier issue codes: {issue_list}\n"
+        f"Valid evidence IDs: {evidence_list}"
+    )
+
+
+def finalization_evidence_prompt(catalog_json: str) -> str:
+    """Attach a compact application-generated catalog to finalization instructions."""
+
+    return f"{FINALIZATION_EVIDENCE_POLICY}\n\nEvidence Catalog:\n{catalog_json}"
