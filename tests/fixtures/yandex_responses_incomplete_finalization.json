@@ -1,0 +1,21 @@
+{
+  "id": "response-incomplete-finalization",
+  "model": "gpt://folder/aliceai-llm/latest",
+  "status": "incomplete",
+  "incomplete_details": {
+    "reason": "content_filter"
+  },
+  "output": [
+    {
+      "id": "message-sanitized",
+      "type": "message",
+      "status": "incomplete",
+      "content": []
+    }
+  ],
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "total_tokens": 0
+  }
+}

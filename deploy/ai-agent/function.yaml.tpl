@@ -6,6 +6,8 @@ service_account_id: ${AGENT_SERVICE_ACCOUNT_ID}
 model_uri: ${AI_MODEL_URI}
 responses_endpoint: ${AI_RESPONSES_ENDPOINT}
 tool_gateway_base_url: ${TOOL_GATEWAY_BASE_URL}
+max_model_rounds: ${MAX_MODEL_ROUNDS}
+max_tool_calls: ${MAX_TOOL_CALLS}
 resources:
   memory_mb: ${FUNCTION_MEMORY_MB}
   timeout_seconds: ${FUNCTION_TIMEOUT_SECONDS}

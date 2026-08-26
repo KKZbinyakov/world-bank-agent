@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Iterable
 
 from wb_insight.agent.models import (
+    ClaimKind,
     DraftClaim,
+    DraftSection,
     EvidenceItem,
     EvidenceLedger,
     StructuredDraft,
@@ -30,6 +33,14 @@ _ASSOCIATION_WORDS = re.compile(r"(?i)\b(?:association|correlat\w*|связ\w*|�
 _CAUSATION_WARNING = re.compile(
     r"(?i)(?:does not (?:establish|imply|prove) causation|не (?:означает|доказывает) причин)"
 )
+_DATA_BACKED_CLAIM_KINDS = {
+    "fact",
+    "calculated",
+    "correlation",
+    "ranking",
+    "percentage",
+    "sample_size",
+}
 
 
 def numeric_tolerance(reference: float) -> float:
@@ -105,6 +116,64 @@ def _has_causation_warning(draft: StructuredDraft, claim: DraftClaim) -> bool:
     return _CAUSATION_WARNING.search(combined) is not None
 
 
+def _has_causal_assertion(text: str) -> bool:
+    """Ignore only an explicit non-causation phrase, not surrounding causal claims."""
+
+    without_warning = _CAUSATION_WARNING.sub("", text)
+    return _CAUSAL_WORDS.search(without_warning) is not None
+
+
+def _only_distinct(values: Iterable[object | None]) -> object | None:
+    distinct = tuple(dict.fromkeys(value for value in values if value is not None))
+    return distinct[0] if len(distinct) == 1 else None
+
+
+def _display_evidence_value(evidence: EvidenceItem) -> float:
+    if evidence.value is None:  # pragma: no cover - guarded by the caller
+        raise ValueError("display evidence requires a numeric value")
+    if evidence.value_kind == "percentage" and evidence.json_pointer.endswith("_ratio"):
+        return evidence.value * 100
+    return evidence.value
+
+
+def enrich_draft_from_evidence(
+    draft: StructuredDraft,
+    ledger: EvidenceLedger,
+) -> StructuredDraft:
+    """Derive canonical claim metadata from opaque evidence references."""
+
+    evidence_by_id = {item.evidence_id: item for item in ledger.entries}
+    enriched: list[DraftClaim] = []
+    for claim in draft.claims:
+        cited = tuple(
+            evidence_by_id[reference]
+            for reference in claim.evidence_refs
+            if reference in evidence_by_id
+        )
+        value_evidence = tuple(
+            item
+            for item in cited
+            if item.value is not None and item.value_kind not in {"year", "count"}
+        )
+        display_values = tuple(_display_evidence_value(item) for item in value_evidence)
+        enriched.append(
+            claim.model_copy(
+                update={
+                    "country": _only_distinct(
+                        item.country_code or item.country_name for item in cited
+                    ),
+                    "metric_key": _only_distinct(
+                        item.metric_key or item.alias or item.indicator_code for item in cited
+                    ),
+                    "year": _only_distinct(item.year for item in cited),
+                    "numeric_value": _only_distinct(display_values),
+                    "unit": _only_distinct(item.display_unit or item.unit for item in cited),
+                }
+            )
+        )
+    return draft.model_copy(update={"claims": tuple(enriched)})
+
+
 class EvidenceVerifier:
     """Mandatory non-LLM gate between a structured draft and rendered text."""
 
@@ -165,6 +234,19 @@ class EvidenceVerifier:
         if _INTERNAL_PATTERN.search(claim.text):
             issues.append(self._issue("internal_detail", "claim exposes prohibited details", claim))
 
+        evidence_required = claim.kind in _DATA_BACKED_CLAIM_KINDS or (
+            claim.kind == "interpretation"
+            and (claim.numeric_value is not None or bool(_numbers(claim.text)))
+        )
+        if evidence_required and not claim.evidence_refs:
+            issues.append(
+                self._issue(
+                    "missing_evidence",
+                    "data-backed or quantitative claim requires evidence",
+                    claim,
+                )
+            )
+
         missing_refs = [ref for ref in claim.evidence_refs if ref not in evidence_by_id]
         if missing_refs:
             issues.append(
@@ -213,7 +295,7 @@ class EvidenceVerifier:
 
         if claim.kind == "correlation":
             descriptive = _ASSOCIATION_WORDS.search(claim.text) is not None
-            causal = _CAUSAL_WORDS.search(claim.text) is not None
+            causal = _has_causal_assertion(claim.text)
             if causal or (not descriptive and not _has_causation_warning(draft, claim)):
                 issues.append(
                     self._issue(
@@ -272,3 +354,203 @@ def deterministic_fallback(ledger: EvidenceLedger, warnings: Iterable[str] = ())
     if notice:
         facts.append("Ограничения: " + "; ".join(notice))
     return "\n".join(facts)
+
+
+def deterministic_evidence_draft(
+    ledger: EvidenceLedger,
+    *,
+    max_claims: int = 50,
+) -> StructuredDraft:
+    """Build a verifier-checkable factual draft directly from ledger value entries."""
+
+    claims: list[DraftClaim] = []
+    for item in ledger.entries:
+        if item.value is None or item.value_kind in {"year", "count"}:
+            continue
+        country = item.country_code or item.country_name
+        metric = item.alias or item.metric_key or item.indicator_code
+        display_country = item.country_name or item.country_code or "Наблюдение"
+        display_metric = item.alias or item.indicator_code or "показатель"
+        display_unit = item.display_unit or item.unit
+        display_value = (
+            item.value * 100
+            if item.value_kind == "percentage" and item.json_pointer.endswith("_ratio")
+            else item.value
+        )
+        value_text = format(display_value, ".12g")
+        year_text = f", {item.year}" if item.year is not None else ""
+        unit_text = f" {display_unit}" if display_unit else ""
+        kind_by_value: dict[str, ClaimKind] = {
+            "statistic": "calculated",
+            "percentage": "percentage",
+            "ranking": "ranking",
+            "correlation": "correlation",
+            "sample_size": "sample_size",
+        }
+        kind = kind_by_value.get(item.value_kind or "observation", "fact")
+        if kind == "correlation":
+            claim_text = (
+                f"Корреляция {display_country}: {display_metric}{year_text} — "
+                f"{value_text}{unit_text}; связь не доказывает причинность."
+            )
+        else:
+            claim_text = (
+                f"{display_country}: {display_metric}{year_text} — {value_text}{unit_text}."
+            )
+        claim_id = f"fallback_{len(claims) + 1:03d}"
+        claims.append(
+            DraftClaim(
+                claim_id=claim_id,
+                kind=kind,
+                text=claim_text,
+                country=country,
+                metric_key=metric,
+                year=item.year,
+                numeric_value=display_value,
+                unit=display_unit,
+                evidence_refs=(item.evidence_id,),
+            )
+        )
+        if len(claims) == max_claims:
+            break
+    if not claims:
+        return StructuredDraft(
+            sections=(DraftSection(text="Проверенных количественных результатов недостаточно."),),
+            claims=(),
+        )
+    return StructuredDraft(
+        sections=(
+            DraftSection(
+                heading="Факты",
+                claim_ids=tuple(claim.claim_id for claim in claims),
+            ),
+        ),
+        claims=tuple(claims),
+    )
+
+
+def deterministic_correlation_draft(ledger: EvidenceLedger) -> StructuredDraft:
+    """Build the minimum factual correlation product from immutable tool evidence."""
+
+    response = next(
+        (
+            item
+            for item in reversed(ledger.responses)
+            if item.tool_name == "calculate_correlation_v1"
+        ),
+        None,
+    )
+    if response is None:
+        return deterministic_evidence_draft(ledger)
+    payload = json.loads(response.payload_json)
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return deterministic_evidence_draft(ledger)
+
+    by_pointer = {item.json_pointer: item for item in ledger.entries}
+    coefficient = by_pointer.get("/data/coefficient")
+    sample_size = by_pointer.get("/data/sample_size")
+    dropped_pairs = by_pointer.get("/data/dropped_pairs")
+    year_items = tuple(
+        item
+        for item in ledger.entries
+        if item.value_kind == "year" and item.json_pointer.startswith("/data/pairs/")
+    )
+    start_item = min(year_items, key=lambda item: item.year or 0) if year_items else None
+    end_item = max(year_items, key=lambda item: item.year or 0) if year_items else None
+
+    method = str(data.get("method") or "pearson").capitalize()
+    x_metric = str(data.get("x_indicator_alias") or data.get("x_indicator_code") or "X")
+    y_metric = str(data.get("y_indicator_alias") or data.get("y_indicator_code") or "Y")
+    countries = tuple(str(item) for item in data.get("countries_used", ()) if item)
+    country_text = ", ".join(countries) or "заданной области"
+    country = countries[0] if len(countries) == 1 else None
+    years = tuple(
+        int(item)
+        for item in data.get("years_used", ())
+        if isinstance(item, int) and not isinstance(item, bool)
+    )
+    period_text = f" за {min(years)}-{max(years)} годы" if years else ""
+    period_refs = tuple(
+        dict.fromkeys(item.evidence_id for item in (start_item, end_item) if item is not None)
+    )
+
+    coefficient_refs = tuple(
+        dict.fromkeys(
+            (
+                *((coefficient.evidence_id,) if coefficient is not None else ()),
+                *period_refs,
+                *((sample_size.evidence_id,) if coefficient is None and sample_size else ()),
+            )
+        )
+    )
+    if coefficient is not None and coefficient.value is not None:
+        coefficient_text = format(coefficient.value, ".12g")
+        text = (
+            f"Корреляция {method} между {x_metric} и {y_metric} для {country_text}"
+            f"{period_text}: {coefficient_text}; связь не доказывает причинность."
+        )
+        numeric_value = coefficient.value
+    else:
+        text = (
+            f"Коэффициент корреляции {method} между {x_metric} и {y_metric} для "
+            f"{country_text}{period_text} не определён; связь не доказывает причинность."
+        )
+        numeric_value = None
+
+    claims: list[DraftClaim] = []
+    if coefficient_refs:
+        claims.append(
+            DraftClaim(
+                claim_id="correlation_coefficient",
+                kind="correlation",
+                text=text,
+                country=country,
+                numeric_value=numeric_value,
+                evidence_refs=coefficient_refs,
+            )
+        )
+    if sample_size is not None and sample_size.value is not None:
+        claims.append(
+            DraftClaim(
+                claim_id="correlation_sample_size",
+                kind="sample_size",
+                text=f"Размер сопоставленной выборки: {format(sample_size.value, '.12g')}.",
+                country=country,
+                numeric_value=sample_size.value,
+                evidence_refs=(sample_size.evidence_id,),
+            )
+        )
+    if dropped_pairs is not None and dropped_pairs.value is not None:
+        claims.append(
+            DraftClaim(
+                claim_id="correlation_dropped_pairs",
+                kind="calculated",
+                text=f"Исключено несовпадающих пар: {format(dropped_pairs.value, '.12g')}.",
+                country=country,
+                numeric_value=dropped_pairs.value,
+                evidence_refs=(dropped_pairs.evidence_id,),
+            )
+        )
+
+    warnings = ["Корреляция описывает связь и не доказывает причинность."]
+    for warning in data.get("warnings", ()):
+        warning_text = str(warning)
+        if _CAUSATION_WARNING.search(warning_text):
+            continue
+        if _numbers(warning_text):
+            warnings.append(
+                "Доступных сопоставленных наблюдений меньше настроенного минимального порога."
+            )
+        else:
+            warnings.append(warning_text)
+    return StructuredDraft(
+        sections=(
+            DraftSection(
+                heading="Корреляция",
+                claim_ids=tuple(claim.claim_id for claim in claims),
+            ),
+        ),
+        claims=tuple(claims),
+        warnings=tuple(dict.fromkeys(warnings)),
+    )

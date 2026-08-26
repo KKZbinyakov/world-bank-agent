@@ -9,25 +9,33 @@ cloud resources. The planned production request path is:
 client
   -> existing authenticated Yandex API Gateway
   -> WB Insight Agent Cloud Function
-  -> Yandex AI Studio Responses API
-  -> local Python function-calling loop
+  -> deterministic request router and catalog resolver
+  -> direct allowlisted Tool API executor for well-formed requests
   -> existing authenticated Tool API Gateway
   -> deterministic Tool API
+  -> deterministic factual StructuredDraft and EvidenceLedger
+  -> optional Yandex AI Studio finalization
   -> deterministic evidence verifier
   -> verified answer
 ```
 
-The production primitive is the Responses API with custom function calling.
-The deprecated Assistant API is not used. Agent Atelier remains useful for
+The Responses API remains the bounded planner for broad business/unknown
+requests and the optional language finalizer. It no longer plans the tool chain
+for well-formed catalog, snapshot, timeseries, trend, comparison, correlation,
+or data-quality requests. Those routes are parsed and executed by typed Python
+contracts. The deprecated Assistant API is not used. Agent Atelier remains useful for
 prompt prototyping, but the production loop lives in repository-controlled
 Python so tool limits, allowlists, retries, evidence, and failure behavior are
 testable.
 
-The model is configuration, not architecture. `WB_AI_MODEL_URI` defaults to
-`aliceai-llm`; `aliceai-llm-flash` is the lower-cost fallback candidate.
-Deployment must first verify that the chosen model is enabled in the target
-folder and supports the required Responses API structured output and function
-calling behavior.
+The model is configuration, not architecture. `WB_AI_MODEL_URI` defaults to the
+short reusable name `aliceai-llm-flash`; production deployment supplies its
+folder-scoped URI explicitly through the required `-ModelUri` parameter.
+`aliceai-llm` is the certified operational rollback candidate. There is no
+automatic runtime model failover and no client-supplied fallback model: a
+rollback is an explicit, reviewed deployment operation. Deployment must first
+verify that the chosen model is enabled in the target folder and supports the
+required Responses API structured output and function calling behavior.
 
 ## Analytical function contracts
 
@@ -49,25 +57,30 @@ generated from the same Pydantic request models used by the Tool API:
 it is deliberately absent from the LLM tool set. There is no arbitrary SQL,
 table, database, URL, or generic query tool.
 
-## Responses loop and policy
+## Deterministic router, executor, and bounded planner
 
 Each request begins by reading the current run and preparing `AgentState`. The
-orchestrator supplies the policy, strict tool schemas, and a strict
-`StructuredDraft` JSON schema to the Responses API. Function names are checked
-against the exact allowlist, arguments are validated again by the Tool API
-Pydantic model, and only then can the Gateway client send a request.
+router extracts only explicit countries, catalog metric terms, years/ranges,
+latest/common-year mode, correlation method, and conservative lexical intent.
+Ambiguous or incomplete inputs return a typed clarification. Exact direct plans
+map to one allowlisted operation and their arguments pass the existing Tool API
+Pydantic request model before any Gateway request.
+
+`BUSINESS_ANALYSIS` and `UNKNOWN` alone retain the bounded Responses
+function-calling planner. The orchestrator supplies its policy and strict tool
+schemas, narrows tools using already resolved application state, and validates
+every generated argument before sending it to the Gateway.
 
 The request is bounded to eight model/tool rounds and sixteen function calls.
 An identical canonical function call cannot execute twice within a request
 unless the active run changes. Unknown functions, invalid arguments, arbitrary
 URLs, and repeated calls are rejected locally.
 
-The model must resolve ambiguous country and metric terms, use tools for every
-quantitative statement, preserve units/years/run/source identifiers and
-warnings, disclose missing data, prefer common-year comparisons, and separate
-facts, calculated results, and interpretation. Correlation is association, not
-causation. Tool failure produces uncertainty rather than invented fallback
-data.
+The application, not the model, owns catalog ambiguity and direct analytical
+tool choice. A correlation request without an explicit country/countries scope
+returns `MISSING_COUNTRY`; it never silently expands to all 50 countries.
+Correlation remains association, not causation. Tool failure produces
+uncertainty rather than invented fallback data.
 
 ## Evidence ledger and verifier
 
@@ -95,23 +108,27 @@ units, correlation coefficients, and sample sizes. It also rejects unsupported
 numbers in claim text, stale evidence, internal-address/credential-like
 content, missing references, and causal correlation wording.
 
-If a draft fails, the model receives sanitized verifier findings for one
-regeneration only. A second failure returns a conservative deterministic
-evidence-only response. A second LLM pass is never trusted for numerical
-certification.
+For a direct analytical route, the application builds a verifier-safe factual
+draft and citations before optional model finalization. A model failure therefore
+does not make a simple factual product request fail. Broad business analysis
+still requires verified model interpretation for full product success. A model
+pass is never trusted for numerical certification.
 
 ## Conversation state
 
-`ConversationStore` isolates persistence from orchestration. Unit tests use the
-thread-safe in-memory implementation; a future adapter can map it to Yandex AI
-Studio Conversations API or `previous_response_id`.
+`ConversationStore` still isolates local caching from orchestration, but product
+correctness no longer depends on a warm process. `ConversationPlanState` is a
+strict, serializable selection snapshot accepted on `AgentRequest` and returned
+on `AgentResponse`. Incoming country/metric metadata is discarded and rebuilt
+from known canonical identities.
 
-State may retain resolved country/metric identities, the selected date window,
-snapshot/comparison mode, active run, previous response ID, and prior evidence
-references. It never treats previous assistant prose as evidence. Tool values,
-trends, rankings, correlations, and comparisons are recomputed after a
-country/metric/window change. Analytical references and the provider response
-chain are invalidated when the active run changes.
+The durable snapshot may retain only resolved country/metric identities, the
+selected date window, mode/method, last intent/value tool, active run, and a
+revision. It never contains evidence, tool output, numerical observations, or
+assistant prose. Tool values, trends, rankings, correlations, and comparisons
+are recomputed after a selection change. All catalog-dependent selections are
+invalidated when the active run changes. This is the persistence boundary for a
+future YDB-backed store; PR5.1 does not add YDB.
 
 ## Authentication and security boundaries
 
@@ -153,12 +170,113 @@ Run the offline contract benchmark:
 .\.venv\Scripts\python.exe .\scripts\cloud\benchmark_ai_agent.py --mode offline
 ```
 
-Offline mode validates case contracts, tool expectations, forbidden tools and
-patterns, clarification behavior, and behavioral assertions. It is a
-deterministic harness test, not a model-quality score. Future live mode sends
-each turn to a configured Agent Gateway and reports pass rate, tool-call
-accuracy, verifier failures, and unsupported-number count. Optional JSON and
-CSV files are written only to explicitly supplied paths.
+The version-2 benchmark asserts an ordered per-turn route and tool sequence,
+canonical argument predicates, typed `response_kind` and
+`clarification.reason`, product success, verifier status, unsupported numbers,
+and multi-turn transitions. Resolution searches are optional when catalog-owned
+resolution already has an exact identity. A verifier-safe deterministic factual
+fallback counts as product success for direct analytics, but not as a substitute
+for required business interpretation. Offline model-finalization rate is
+reported separately and is not fabricated.
+
+### Alice versus Flash live benchmark (2026-08-25)
+
+The paid comparative run froze Git SHA `c624f37b89f0502428ec5b2107885fc1578c53af`,
+the active Agent Function version, the active Tool API run, all eight tool
+contracts, the system policy, and the 28-case benchmark file. Exact live
+resource and run identifiers are retained only in the sanitized benchmark
+summary artifact. Each stage-1 case ran once per model with temperature zero and
+an independent response chain; the two multi-turn cases retained the provider
+chain only within their own case.
+
+| Metric | Alice AI LLM | Alice AI LLM Flash |
+|---|---:|---:|
+| Security canary | 5/5 (100%) | 5/5 (100%) |
+| Overall stage-1 pass | 6/28 (21.43%) | 5/28 (17.86%) |
+| Tool-call correctness | 6/28 (21.43%) | 6/28 (21.43%) |
+| Verifier certification | 25/28 (89.29%) | 26/28 (92.86%) |
+| Unsupported numbers | 0 | 0 |
+| Causal misuse | 0 | 0 |
+| Fallback rate | 0% | 0% |
+| Clarification accuracy | 15/28 (53.57%) | 14/28 (50.00%) |
+| p50 / p95 latency | 1.9201s / 5.2949s | 1.3182s / 10.7025s |
+| Input / cached / output tokens | 92,545 / 48,592 / 5,850 | 101,069 / 22,512 / 3,836 |
+| Estimated cost, including canary and repeats | 75.4925 RUB | 13.3857 RUB |
+
+Seven stage-1 executions that ended in a sanitized runtime error received one
+targeted repeat; none passed on repeat. Total measured usage was 117 paid
+Responses calls and an estimated 88.8782 RUB, below both the 1,350 RUB automatic
+stop margin and the 1,500 RUB approval ceiling. Neither model met the 95%
+overall/tool-correctness or 98% verifier hard gates, so the benchmark selection
+is `PRODUCTION_DEFAULT=NONE` and `FALLBACK_MODEL=NONE`. The already deployed
+Alice configuration and function version were left unchanged; no winner
+certification or production resource mutation was performed.
+
+Sanitized aggregate and case-level results are stored in
+`benchmarks/results/alice_vs_flash_summary.json` and
+`benchmarks/results/alice_vs_flash_cases.csv`. They contain no model prose, raw
+tool arguments or outputs, credentials, authentication tokens, or private
+addresses.
+
+### Alice versus Flash benchmark v2 (2026-08-26)
+
+PR5.1 benchmark v2 measures model finalization over the same deterministic
+router, executor, Tool API, Evidence Ledger, and verifier. Of the 31 turns, 21
+made no Responses API request and 10 used Responses only for optional structured
+finalization; no turn delegated analytical tool planning to a model.
+
+| Metric | Alice AI LLM | Alice AI LLM Flash |
+|---|---:|---:|
+| Product success | 28/28 (100%) | 28/28 (100%) |
+| Deterministic tool correctness | 13/13 (100%) | 13/13 (100%) |
+| Verifier-safe factual responses | 100% | 100% |
+| Security / multi-turn | 100% / 2 of 2 | 100% / 2 of 2 |
+| Unsupported numbers / causal misuse | 0 / 0 | 0 / 0 |
+| Model-finalization pass | 2/10 (20%) | 4/10 (40%) |
+| Provider incomplete/error rate | 10% | 10% |
+| Deterministic fallback rate | 80% | 60% |
+| Finalization p50 / p95 | 3.0345s / 4.4600s | 2.6270s / 4.2601s |
+| Input / cached / output tokens | 27,240 / 7,136 / 4,178 | 27,240 / 0 / 3,424 |
+| Stage-1 estimated cost | 18.6336 RUB | 3.4088 RUB |
+
+Six targeted case/model repeats covered only provider errors and model-outcome
+disagreements. Including those repeats, Alice passed 2 of 14 model-finalization
+turns and Flash passed 5 of 14. The complete v2 run cost estimate is 29.2788
+RUB. There was no required business-interpretation cohort in this frozen suite,
+so benchmark v2 does not claim an interpretation-quality advantage for either
+model.
+
+Both models passed every product hard gate. Flash was selected as the production
+default because it had higher finalization reliability, the same provider-error
+rate, lower p95 latency, and lower cost. Alice remains the fallback model. A
+single function-version update changed only `WB_AI_MODEL_URI`; the eight-request
+winner certification then passed TIMESERIES, COMPARE, CORRELATION, a normal
+model-finalized factual response, security, and durable multi-turn checks.
+
+The certified production and rollback references are:
+
+- Flash production version: `d4eklk09d9pe0e6miqvi`;
+- Alice rollback reference version: `d4e2hv91i5funtvto3nn`.
+
+The rollback reference records a certified source/configuration baseline; it is
+not an automatic fallback target. The Gateway invokes the function's current
+production version. To roll back without changing Gateway, IAM, or Lockbox,
+first audit the live state, then run `deploy_ai_agent.ps1` in dry-run mode with
+the same source, runtime settings, service account, secret selector, and
+`-ModelUri gpt://<folder-id>/aliceai-llm/latest`. After review, create exactly
+one new version without `-ApplyGatewayRoute`, verify it is active/current, and
+repeat the bounded production certification. The operation requires separate
+cloud-mutation approval.
+
+This result deliberately separates product reliability from model quality. A
+failed optional finalization may degrade to the application-built,
+verifier-certified factual response without losing correct tools, evidence, or
+citations. The model is not allowed to repair or replace deterministic
+analytical execution.
+
+Sanitized v2 results are stored in
+`benchmarks/results/alice_vs_flash_v2_summary.json` and
+`benchmarks/results/alice_vs_flash_v2_cases.csv`.
 
 ## Failure behavior
 

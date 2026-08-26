@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +25,40 @@ class ToolContractError(ValueError):
     """Raised when a model selects an unknown tool or invalid arguments."""
 
 
+def strict_json_schema(
+    schema: dict[str, Any],
+    *,
+    preserve_conditionals: bool = False,
+) -> dict[str, Any]:
+    """Return a strict schema with every object property explicitly required."""
+
+    normalized = copy.deepcopy(schema)
+
+    def normalize(node: object, *, parent_keyword: str | None = None) -> None:
+        if isinstance(node, dict):
+            properties = node.get("properties")
+            if isinstance(properties, dict):
+                node["required"] = list(properties)
+                if not preserve_conditionals or parent_keyword not in {
+                    "allOf",
+                    "anyOf",
+                    "else",
+                    "if",
+                    "not",
+                    "oneOf",
+                    "then",
+                }:
+                    node["additionalProperties"] = False
+            for key, value in node.items():
+                normalize(value, parent_keyword=str(key))
+        elif isinstance(node, list):
+            for value in node:
+                normalize(value, parent_keyword=parent_keyword)
+
+    normalize(normalized)
+    return normalized
+
+
 @dataclass(frozen=True, slots=True)
 class ToolContract:
     """One stable AI function mapped to a bounded Tool API route."""
@@ -40,7 +75,7 @@ class ToolContract:
             "type": "function",
             "name": self.name,
             "description": self.description,
-            "parameters": self.request_model.model_json_schema(),
+            "parameters": strict_json_schema(self.request_model.model_json_schema()),
             "strict": True,
         }
 

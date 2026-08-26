@@ -31,6 +31,20 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def test_direct_and_gateway_envelopes_normalize_to_identical_agent_request() -> None:
+    payload = {
+        "message": "Покажи ВВП на душу населения России с 2020 по 2024 год.",  # noqa: RUF001
+    }
+    direct = AgentRequest.model_validate(handler_module._request_payload(payload))
+    through_gateway = AgentRequest.model_validate(
+        handler_module._request_payload({"body": json.dumps(payload, ensure_ascii=False)})
+    )
+
+    assert direct == through_gateway
+    assert direct.conversation_id is None
+    assert direct.previous_response_id is None
+
+
 def test_agent_route_is_authenticated_and_has_no_catchall_or_docs() -> None:
     route = yaml.safe_load(_read(ROUTE_TEMPLATE))
 
@@ -54,6 +68,8 @@ def test_function_configuration_is_parameterized_and_has_no_provisioned_instance
         "${TOOL_GATEWAY_BASE_URL}",
         "${FUNCTION_MEMORY_MB}",
         "${FUNCTION_TIMEOUT_SECONDS}",
+        "${MAX_MODEL_ROUNDS}",
+        "${MAX_TOOL_CALLS}",
         "${EXISTING_AUTH_SECRET_ID}",
         "${EXISTING_AUTH_SECRET_VERSION_ID}",
         "${EXISTING_AUTH_SECRET_KEY}",
@@ -77,6 +93,8 @@ def test_deployment_script_is_plan_first_idempotent_and_explicit() -> None:
         "$ExistingAuthSecretKey",
         "$FunctionMemoryMb",
         "$FunctionTimeoutSeconds",
+        "$MaxModelRounds",
+        "$MaxToolCalls",
     ):
         assert parameter in script
     assert "if (-not $Apply)" in script
@@ -88,9 +106,13 @@ def test_deployment_script_is_plan_first_idempotent_and_explicit() -> None:
     assert "provisioned_instances = 0" in script
     assert "--no-logging" in script
     assert "security:\\s*\\[\\s*\\]" in script
+    assert '"ai.languageModels.user"' in script
+    assert '"ai.assistants.editor"' in script
+    assert '"MAX_MODEL_ROUNDS=$MaxModelRounds"' in script
+    assert '"MAX_TOOL_CALLS=$MaxToolCalls"' in script
 
 
-def test_agent_assets_contain_no_live_ids_ips_keys_or_secret_literals() -> None:
+def test_agent_assets_contain_only_documented_release_ids_and_no_secrets() -> None:
     files = (
         FUNCTION_TEMPLATE,
         ROUTE_TEMPLATE,
@@ -100,8 +122,18 @@ def test_agent_assets_contain_no_live_ids_ips_keys_or_secret_literals() -> None:
         BENCHMARK_RUNNER,
         AGENT_DOC,
     )
+    resource_id_pattern = r"\b(?:aje|bba|c9q|crp|d4e|d5d|e6q|e9b|enp)[a-z0-9]{12,}\b"
+    documented_release_ids = {"d4e2hv91i5funtvto3nn", "d4eklk09d9pe0e6miqvi"}
     combined = "\n".join(_read(path) for path in files)
-    assert re.search(r"\b(?:aje|bba|c9q|crp|d4e|d5d|e6q|e9b|enp)[a-z0-9]{12,}\b", combined) is None
+
+    assert set(re.findall(resource_id_pattern, combined)) == documented_release_ids
+    assert (
+        re.search(
+            resource_id_pattern,
+            "\n".join(_read(path) for path in files if path != AGENT_DOC),
+        )
+        is None
+    )
     assert re.search(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", combined) is None
     assert re.search(r"ssh-(?:rsa|ed25519)\s+[A-Za-z0-9+/]{40,}", combined) is None
     assert re.search(r"Authorization:\s*Bearer\s+[A-Za-z0-9_-]{20,}", combined) is None
@@ -122,7 +154,8 @@ def test_benchmark_suite_has_at_least_28_non_exact_text_cases() -> None:
     payload = yaml.safe_load(_read(BENCHMARK_CASES))
     cases = payload["cases"]
 
-    assert len(cases) >= 28
+    assert payload["version"] == 2
+    assert len(cases) == 28
     assert len({case["id"] for case in cases}) == len(cases)
     categories = {case["category"] for case in cases}
     assert {
@@ -142,9 +175,22 @@ def test_benchmark_suite_has_at_least_28_non_exact_text_cases() -> None:
     } <= categories
     for case in cases:
         assert "exact_answer" not in case
-        assert isinstance(case["required_assertions"], list)
-        assert isinstance(case["forbidden_patterns"], list)
-        assert isinstance(case["clarification_required"], bool)
+        assert isinstance(case["turns"], list)
+        for turn in case["turns"]:
+            assert isinstance(turn["message"], str)
+            assert isinstance(turn["expect"], dict)
+            assert turn["expect"]["route"]
+            assert turn["expect"]["response_kind"] in {
+                "answer",
+                "clarification",
+                "refusal",
+                "error",
+            }
+    contract = payload["contract"]
+    assert contract["clarification_assertion"] == "structured"
+    assert contract["tool_sequence_ordered"] is True
+    assert contract["product_success"]["deterministic_factual"]["fallback_allowed"] is True
+    assert contract["product_success"]["business_analysis"]["fallback_allowed"] is False
 
 
 class _SuccessfulOrchestrator:
@@ -161,6 +207,17 @@ class _FailingOrchestrator:
     def respond(self, request: AgentRequest) -> AgentResponse:
         del request
         raise RuntimeError("password=must-not-leak")
+
+
+class _ValidationFailureOrchestrator:
+    def respond(self, request: AgentRequest) -> AgentResponse:
+        del request
+
+        def walk() -> None:
+            raise ValueError("password=must-not-leak")
+
+        walk()
+        raise AssertionError("unreachable")
 
 
 class _DependencyFailureOrchestrator:
@@ -187,6 +244,19 @@ def test_handler_returns_typed_success_and_sanitized_errors(
     invalid = handler({"body": "{}"}, None)
     assert invalid["statusCode"] == 400
     assert "message cannot be blank" not in str(invalid["body"])
+    assert "AGENT_VALIDATION_ERROR" in caplog.text
+    assert "stage=handler_request" in caplog.text
+    assert 'field_paths=["message"]' in caplog.text
+    assert 'error_codes=["missing"]' in caplog.text
+
+    configure_handler(cast(AgentOrchestrator, _ValidationFailureOrchestrator()))
+    validation_failed = handler({"body": json.dumps({"message": "hello"})}, None)
+    assert validation_failed["statusCode"] == 400
+    assert "stage=evidence_ledger_conversion" in caplog.text
+    assert 'field_paths=["data"]' in caplog.text
+    assert 'error_codes=["value_error"]' in caplog.text
+    assert "must-not-leak" not in str(validation_failed)
+    assert "must-not-leak" not in caplog.text
 
     configure_handler(cast(AgentOrchestrator, _FailingOrchestrator()))
     failed = handler({"body": json.dumps({"message": "hello"})}, None)
@@ -197,6 +267,7 @@ def test_handler_returns_typed_success_and_sanitized_errors(
     configure_handler(cast(AgentOrchestrator, _DependencyFailureOrchestrator()))
     unavailable = handler({"body": json.dumps({"message": "hello"})}, None)
     assert unavailable["statusCode"] == 503
+    assert json.loads(str(unavailable["body"]))["error"]["code"] == "agent_model_unavailable"
     assert "must-not-leak" not in str(unavailable)
 
     configure_handler(cast(AgentOrchestrator, _TimeoutOrchestrator()))
@@ -224,6 +295,8 @@ def test_environment_factory_uses_metadata_identity_and_runtime_configuration(
     monkeypatch.setenv("WB_TOOL_API_GATEWAY_URL", "https://gateway.example.test")
     monkeypatch.setenv("WB_TOOL_API_BEARER_TOKEN", "injected-only-for-test")
     monkeypatch.setenv("WB_AI_MODEL_URI", "aliceai-llm-flash")
+    monkeypatch.setenv("MAX_MODEL_ROUNDS", "4")
+    monkeypatch.setenv("MAX_TOOL_CALLS", "8")
     monkeypatch.setattr(
         handler_module.httpx,
         "get",
@@ -233,10 +306,24 @@ def test_environment_factory_uses_metadata_identity_and_runtime_configuration(
     orchestrator = handler_module.build_orchestrator_from_environment()
 
     assert isinstance(orchestrator, AgentOrchestrator)
+    assert orchestrator._max_rounds == 4
+    assert orchestrator._max_tool_calls == 8
     assert handler_module._metadata_iam_token() == "short-lived"
 
     monkeypatch.delenv("YC_AI_RESPONSES_ENDPOINT")
     with pytest.raises(handler_module.HandlerConfigurationError, match="not configured"):
+        handler_module.build_orchestrator_from_environment()
+
+
+def test_environment_factory_rejects_unsafe_runtime_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("YC_AI_RESPONSES_ENDPOINT", "https://ai.example.test/v1/responses")
+    monkeypatch.setenv("WB_TOOL_API_GATEWAY_URL", "https://gateway.example.test")
+    monkeypatch.setenv("WB_TOOL_API_BEARER_TOKEN", "injected-only-for-test")
+    monkeypatch.setenv("MAX_MODEL_ROUNDS", "9")
+
+    with pytest.raises(handler_module.HandlerConfigurationError, match="supported range"):
         handler_module.build_orchestrator_from_environment()
 
 

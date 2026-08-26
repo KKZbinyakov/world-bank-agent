@@ -43,8 +43,8 @@ def test_policy_and_runtime_share_hard_execution_limits() -> None:
     assert "same identical tool call twice" in normalized_policy
 
 
-def test_quantitative_draft_claim_requires_evidence_reference() -> None:
-    with pytest.raises(ValidationError, match="quantitative claims require evidence_refs"):
+def test_draft_claim_schema_requires_evidence_field_and_hardens_data_claims() -> None:
+    with pytest.raises(ValidationError, match="Field required"):
         DraftClaim(
             claim_id="claim-1",
             kind="fact",
@@ -60,3 +60,8 @@ def test_quantitative_draft_claim_requires_evidence_reference() -> None:
         evidence_refs=("ev-1",),
     )
     assert claim.evidence_refs == ("ev-1",)
+
+    schema = DraftClaim.model_json_schema()
+    assert "evidence_refs" in schema["required"]
+    data_backed_branch = schema["anyOf"][0]
+    assert data_backed_branch["properties"]["evidence_refs"]["minItems"] == 1
