@@ -5,8 +5,7 @@ from __future__ import annotations
 from test_agent_orchestrator import (
     FakeAIClient,
     FakeGateway,
-    _tool_call,
-    _valid_draft_from_output,
+    ResolutionGateway,
 )
 from wb_insight.agent.models import (
     AgentRequest,
@@ -33,7 +32,8 @@ def test_active_run_change_invalidates_response_chain_and_evidence_refs() -> Non
     assert updated.active_run_id == "run-new"
     assert updated.previous_response_id is None
     assert updated.previous_tool_result_refs == ()
-    assert updated.resolved_countries == state.resolved_countries
+    assert updated.resolved_countries == ()
+    assert updated.state_revision == state.state_revision + 1
 
 
 def test_selection_change_invalidates_analytical_references() -> None:
@@ -66,31 +66,13 @@ def test_in_memory_store_retains_typed_state_not_assistant_prose() -> None:
 
 
 def test_multiturn_country_change_recomputes_analytical_tool() -> None:
-    first_call = _tool_call(
-        name="compare_countries_v1",
-        arguments={
-            "countries": ["RUS", "KAZ"],
-            "metric": "gdp_per_capita_current_usd",
-        },
-        response_id="response-call-1",
-    )
-    second_call = _tool_call(
-        name="compare_countries_v1",
-        arguments={
-            "countries": ["RUS", "KAZ", "TUR"],
-            "metric": "gdp_per_capita_current_usd",
-        },
-        response_id="response-call-2",
-    )
     ai = FakeAIClient(
         [
-            first_call,
-            _valid_draft_from_output,
-            second_call,
-            _valid_draft_from_output,
+            ResponsesTurnResult(response_id="first-final", draft_validation_failed=True),
+            ResponsesTurnResult(response_id="second-final", draft_validation_failed=True),
         ]
     )
-    gateway = FakeGateway()
+    gateway = ResolutionGateway()
     store = InMemoryConversationStore()
     orchestrator = AgentOrchestrator(
         ai_client=ai,
@@ -99,7 +81,10 @@ def test_multiturn_country_change_recomputes_analytical_tool() -> None:
     )
 
     first = orchestrator.respond(
-        AgentRequest(message="Compare Russia and Kazakhstan.", conversation_id="conv-1")
+        AgentRequest(
+            message="Compare Russia and Kazakhstan by GDP per capita.",
+            conversation_id="conv-1",
+        )
     )
     second = orchestrator.respond(
         AgentRequest(message="Now add Türkiye.", conversation_id="conv-1")
@@ -111,7 +96,7 @@ def test_multiturn_country_change_recomputes_analytical_tool() -> None:
             "compare_countries_v1",
             {
                 "countries": ["RUS", "KAZ"],
-                "metric": "gdp_per_capita_current_usd",
+                "metric": "2:NY.GDP.PCAP.CD",
                 "descending": True,
             },
         ),
@@ -119,16 +104,16 @@ def test_multiturn_country_change_recomputes_analytical_tool() -> None:
             "compare_countries_v1",
             {
                 "countries": ["RUS", "KAZ", "TUR"],
-                "metric": "gdp_per_capita_current_usd",
+                "metric": "2:NY.GDP.PCAP.CD",
                 "descending": True,
             },
         ),
     ]
-    assert ai.requests[2].previous_response_id == first.response_id
-    assert '"country_code":"RUS"' in ai.requests[2].instructions
-    assert '"country_code":"KAZ"' in ai.requests[2].instructions
-    assert '"country_code":"TUR"' in ai.requests[3].instructions
-    assert "context only, not quantitative evidence" in ai.requests[3].instructions
+    assert all(request.previous_response_id is None for request in ai.requests)
+    assert all(request.tools == () for request in ai.requests)
+    assert all(request.tool_choice == "none" for request in ai.requests)
+    assert first.product_success
+    assert second.product_success
 
 
 def test_run_change_does_not_send_stale_previous_response_id() -> None:

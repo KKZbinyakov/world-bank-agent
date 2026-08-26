@@ -1,0 +1,19 @@
+{
+  "id": "response-invalid-draft",
+  "model": "gpt://folder/aliceai-llm/latest",
+  "status": "completed",
+  "output": [
+    {
+      "id": "message-invalid-draft",
+      "type": "message",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "{\"sections\":[{\"heading\":\"Facts\",\"text\":\"\",\"claim_ids\":[\"c1\"]}],\"claims\":[{\"claim_id\":\"c1\",\"kind\":\"fact\",\"text\":\"A data-backed fact.\"}],\"warnings\":[]}"
+        }
+      ]
+    }
+  ]
+}

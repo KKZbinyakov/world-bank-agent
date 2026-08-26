@@ -1,0 +1,23 @@
+{
+  "id": "response-diagnostic",
+  "model": "gpt://folder-id/aliceai-llm/latest",
+  "status": "completed",
+  "output": [
+    {
+      "id": "function-call-diagnostic",
+      "type": "function_call",
+      "call_id": "call-diagnostic",
+      "name": "get_test_value",
+      "arguments": "{\"country\":\"Russia\"}",
+      "status": "completed"
+    }
+  ],
+  "tool_choice": "auto",
+  "incomplete_details": null,
+  "error": null,
+  "usage": {
+    "input_tokens": 91,
+    "output_tokens": 15,
+    "total_tokens": 106
+  }
+}

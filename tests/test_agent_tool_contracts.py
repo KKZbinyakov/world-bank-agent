@@ -11,6 +11,7 @@ from wb_insight.agent.tool_contracts import (
     TOOL_NAMES,
     ToolContractError,
     function_tool_definitions,
+    strict_json_schema,
     validate_tool_arguments,
 )
 
@@ -35,8 +36,22 @@ def test_exact_eight_tool_allowlist_and_generated_schemas() -> None:
         assert definition["type"] == "function"
         assert definition["name"] == contract.name
         assert definition["strict"] is True
-        assert definition["parameters"] == contract.request_model.model_json_schema()
+        assert definition["parameters"] == strict_json_schema(
+            contract.request_model.model_json_schema()
+        )
         assert definition["parameters"]["additionalProperties"] is False
+        assert set(definition["parameters"]["required"]) == set(
+            definition["parameters"]["properties"]
+        )
+
+
+def test_strict_schema_normalization_preserves_source_required_arguments() -> None:
+    for contract in TOOL_CONTRACTS:
+        source = contract.request_model.model_json_schema()
+        normalized = strict_json_schema(source)
+
+        assert set(source.get("required", ())).issubset(normalized["required"])
+        assert set(normalized["required"]) == set(normalized["properties"])
 
 
 def test_tool_contracts_have_no_sql_table_or_url_escape_hatch() -> None:
